@@ -75,6 +75,12 @@ public sealed partial class PrunedIrProtocol
         "PRINTSINGLE", "PRINTSINGLEFORM"
     };
 
+    private static readonly HashSet<string> TerminatingPrintKinds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "PRINTL", "PRINTW", "PRINTFORML", "PRINTFORMW", "PRINTKL", "PRINTKW", "PRINTDL", "PRINTDW",
+        "PRINTFORMKL", "PRINTFORMKW", "PRINTFORMDL", "PRINTFORMDW"
+    };
+
     [GeneratedRegex(@",\s*(\d+)\s*(?:,\s*(?:LEFT|RIGHT)\s*)?(?=%|\})", RegexOptions.IgnoreCase)]
     private static partial Regex FormatWidthRegex();
 
@@ -211,19 +217,20 @@ public sealed partial class PrunedIrProtocol
             }
 
             bool isInline = InlinePrintKinds.Contains(item.CommandKind);
-            bool nextIsInlineSameBranch = false;
-            if (i + 1 < chunk.Items.Count)
+            bool isTerminating = TerminatingPrintKinds.Contains(item.CommandKind);
+            bool nextContinuesConcat = false;
+            if (isInline && i + 1 < chunk.Items.Count)
             {
                 var nextItem = chunk.Items[i + 1];
                 string nextFile = string.IsNullOrWhiteSpace(nextItem.RelFile) ? chunk.RelFile : nextItem.RelFile;
                 string nextFunc = string.IsNullOrWhiteSpace(nextItem.FuncName) ? chunk.FuncName : nextItem.FuncName;
-                nextIsInlineSameBranch = InlinePrintKinds.Contains(nextItem.CommandKind)
+                nextContinuesConcat = (InlinePrintKinds.Contains(nextItem.CommandKind) || TerminatingPrintKinds.Contains(nextItem.CommandKind))
                     && curBranch.SequenceEqual(nextItem.BranchPath)
                     && string.Equals(itemFile, nextFile, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(itemFunc, nextFunc, StringComparison.OrdinalIgnoreCase);
             }
 
-            if (!inConcat && isInline && nextIsInlineSameBranch)
+            if (!inConcat && isInline && nextContinuesConcat)
             {
                 sb.AppendLine($"{Indent(curBranch.Length)}[CONCAT_GROUP]");
                 inConcat = true;
@@ -244,7 +251,7 @@ public sealed partial class PrunedIrProtocol
                 sb.AppendLine($"{indent}[{sid}]{tags} {item.Original}");
             }
 
-            if (inConcat && (!isInline || !nextIsInlineSameBranch))
+            if (inConcat && (isTerminating || !isInline || !nextContinuesConcat))
             {
                 sb.AppendLine($"{Indent(curBranch.Length)}[/CONCAT_GROUP]");
                 inConcat = false;
@@ -643,6 +650,8 @@ public sealed partial class PrunedIrProtocol
         if (u.StartsWith("FOR")) return "NEXT";
         if (u.StartsWith("WHILE")) return "WEND";
         if (u.StartsWith("REPEAT")) return "REND";
+        if (u.StartsWith("DO")) return "LOOP";
+        if (u.StartsWith("CATCH")) return "ENDCATCH";
         return "END";
     }
 

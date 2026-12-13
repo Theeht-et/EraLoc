@@ -297,9 +297,7 @@ public sealed partial class AstExtractor
                 df.SafeReturnSpans.TryGetValue(fn, out var safeReturnByLine);
                 df.SafeAssignSpans.TryGetValue(fn, out var safeAssignByLine);
 
-                var branchStack = new Stack<string>();
-                string? currentBlock = null;
-                string? pendingSif = null;
+                var branchPruner = new AstBranchPruner();
 
                 LogicalLine? cur = label.NextLine;
                 while (cur != null && cur is not NullLine && cur is not FunctionLabelLine)
@@ -312,17 +310,8 @@ public sealed partial class AstExtractor
 
                     var code = instr.FunctionCode;
 
-                    if (code == FunctionCode.SIF)
+                    if (branchPruner.TryProcessControlFlow(instr, GetRawLine(instr.Position), splitLarge))
                     {
-                        string rawSif = GetRawLine(instr.Position).Trim();
-                        pendingSif = string.IsNullOrEmpty(rawSif) ? "SIF" : rawSif;
-                        cur = cur.NextLine;
-                        continue;
-                    }
-
-                    if (UpdateAstBranchStack(code, GetRawLine(instr.Position).Trim(), branchStack, splitLarge, ref currentBlock))
-                    {
-                        pendingSif = null;
                         cur = cur.NextLine;
                         continue;
                     }
@@ -333,11 +322,8 @@ public sealed partial class AstExtractor
                         continue;
                     }
 
-                    var branchItems = pendingSif != null
-                        ? branchStack.Reverse().Append(pendingSif)
-                        : branchStack.Reverse();
-                    var branchPath = BuildCollapsedBranchPath(branchItems);
-                    pendingSif = null;
+                    var branchPath = branchPruner.ConsumeBranchPath();
+                    string? currentBlock = branchPruner.CurrentLargeBlock;
 
                     if (PrintDataCodes.Contains(code))
                     {
@@ -361,7 +347,7 @@ public sealed partial class AstExtractor
                                         spanEnd,
                                         dataLine.FunctionCode.ToString().ToUpperInvariant(),
                                         branchPath,
-                                        splitLarge ? currentBlock : null,
+                                        code == FunctionCode.STRDATA ? "STRDATA" : "PRINTDATA",
                                         logicKeyStrings,
                                         locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                                 }
@@ -710,55 +696,6 @@ public sealed partial class AstExtractor
             return AstDataflowAnalyzer.ExtractExpressionLiteralSpans(expr, rawLine, cmd, kwEnd, stopAtTopLevelComma: true);
         }
         return [];
-    }
-
-    private static bool UpdateAstBranchStack(
-        FunctionCode code,
-        string rawTrimmed,
-        Stack<string> stack,
-        bool trackTopBlock,
-        ref string? currentBlock)
-    {
-        switch (code)
-        {
-            case FunctionCode.IF:
-                stack.Push(rawTrimmed);
-                if (trackTopBlock && stack.Count == 1) currentBlock = rawTrimmed;
-                return true;
-            case FunctionCode.ELSEIF:
-            case FunctionCode.ELSE:
-                if (stack.Count > 0) stack.Pop();
-                stack.Push(rawTrimmed);
-                if (trackTopBlock && stack.Count == 1) currentBlock = rawTrimmed;
-                return true;
-            case FunctionCode.ENDIF:
-                if (stack.Count > 0) stack.Pop();
-                if (trackTopBlock && stack.Count == 0) currentBlock = null;
-                return true;
-            case FunctionCode.SELECTCASE:
-                stack.Push(rawTrimmed);
-                return true;
-            case FunctionCode.CASE:
-            case FunctionCode.CASEELSE:
-                if (stack.Count > 0 && (stack.Peek().StartsWith("CASE ", StringComparison.OrdinalIgnoreCase) ||
-                                        stack.Peek().Equals("CASEELSE", StringComparison.OrdinalIgnoreCase)))
-                {
-                    stack.Pop();
-                }
-                stack.Push(rawTrimmed);
-                if (trackTopBlock) currentBlock = rawTrimmed;
-                return true;
-            case FunctionCode.ENDSELECT:
-                while (stack.Count > 0)
-                {
-                    string top = stack.Pop();
-                    if (top.StartsWith("SELECTCASE ", StringComparison.OrdinalIgnoreCase)) break;
-                }
-                if (trackTopBlock && stack.Count == 0) currentBlock = null;
-                return true;
-            default:
-                return false;
-        }
     }
 
     private static HashSet<string> ComputeReachableFunctions(
