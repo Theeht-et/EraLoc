@@ -679,6 +679,70 @@ public sealed partial class SqliteStore
         return JsonSerializer.Deserialize<ExtractionDiagnostics>(raw, AgentTranslationDefaults.JsonOpts);
     }
 
+    public IReadOnlyList<CallRule> GetCallRules()
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT value FROM meta WHERE key = 'call_rules';";
+        var raw = cmd.ExecuteScalar() as string;
+        if (string.IsNullOrWhiteSpace(raw))
+            return [];
+        return JsonSerializer.Deserialize<List<CallRule>>(raw, AgentTranslationDefaults.JsonOpts) ?? [];
+    }
+
+    public IReadOnlyList<CallRule> SetCallRules(IReadOnlyList<CallRule> rules, bool merge = true)
+    {
+        var map = new Dictionary<string, CallRule>(StringComparer.OrdinalIgnoreCase);
+
+        if (merge)
+        {
+            foreach (var existing in GetCallRules())
+            {
+                if (!string.IsNullOrWhiteSpace(existing.FuncName))
+                    map[existing.FuncName.Trim().TrimStart('@')] = existing;
+            }
+        }
+
+        foreach (var rule in rules)
+        {
+            if (string.IsNullOrWhiteSpace(rule.FuncName))
+                throw new ArgumentException("CallRule.FuncName cannot be empty.");
+
+            string funcName = rule.FuncName.Trim().TrimStart('@');
+            string mode = string.IsNullOrWhiteSpace(rule.Mode) ? "Allow" : rule.Mode.Trim();
+            if (string.Equals(mode, "Remove", StringComparison.OrdinalIgnoreCase))
+            {
+                map.Remove(funcName);
+                continue;
+            }
+            if (!string.Equals(mode, "Allow", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(mode, "Block", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException($"Invalid CallRule.Mode '{rule.Mode}'. Allowed values: Allow, Block, Remove.");
+            }
+
+            string canonicalMode = string.Equals(mode, "Allow", StringComparison.OrdinalIgnoreCase) ? "Allow" : "Block";
+            IReadOnlyList<int>? indices = canonicalMode == "Allow" && rule.ArgIndices is { Count: > 0 }
+                ? rule.ArgIndices.Distinct().OrderBy(x => x).ToList()
+                : null;
+
+            map[funcName] = new CallRule(funcName, canonicalMode, indices, rule.Note);
+        }
+
+        var normalized = map.Values
+            .OrderBy(r => r.FuncName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO meta(key, value) VALUES ('call_rules', $val)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+            """;
+        cmd.Parameters.AddWithValue("$val", JsonSerializer.Serialize(normalized, AgentTranslationDefaults.JsonOpts));
+        cmd.ExecuteNonQuery();
+
+        return normalized;
+    }
+
     public DiagnosticsReport GetDiagnosticsReport(
         bool includeIgnored = true,
         bool includeL0 = false,
@@ -754,11 +818,13 @@ public sealed partial class SqliteStore
             }
         }
 
+        var activeRules = GetCallRules();
         return new DiagnosticsReport(
             ExtractionDiagnostics: diag,
             IgnoredTotalCount: ignoredTotal,
             L0TotalCount: l0Total,
-            Items: items);
+            Items: items,
+            ActiveCallRules: activeRules.Count > 0 ? activeRules : null);
     }
 
     public HashSet<(string RelFile, int LineNo)> GetExtractedLineKeys()
