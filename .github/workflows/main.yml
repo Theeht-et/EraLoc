@@ -1,10 +1,14 @@
-name: .NET Build and Test
+name: .NET Build, Test and Release
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:
@@ -21,3 +25,136 @@ jobs:
         run: dotnet build EraTrans.v2.sln --no-restore --configuration Release
       - name: Test
         run: dotnet test EraTrans.v2.sln --no-build --configuration Release --verbosity normal
+
+  package-test:
+    needs: build-and-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            os: ubuntu-latest
+            bin: eratrans
+            ext: tar.gz
+          - rid: win-x64
+            os: windows-latest
+            bin: eratrans.exe
+            ext: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish single-file (no PDB)
+        run: >
+          dotnet publish src/EraTrans.Host/EraTrans.Host.csproj
+          -c Release
+          -r ${{ matrix.rid }}
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=none
+          -o dist/${{ matrix.rid }}
+
+      - name: Verify no PDB files emitted
+        shell: bash
+        run: |
+          if find "dist/${{ matrix.rid }}" -name "*.pdb" | grep -q .; then
+            echo "Unexpected .pdb files found"
+            exit 1
+          fi
+
+      - name: Smoke test (Linux)
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: |
+          set -e
+          BIN="./dist/linux-x64/eratrans"
+          chmod +x "$BIN"
+          "$BIN" --help > /dev/null
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}\n' | "$BIN" mcp --db /tmp/ci_mcp.db | grep -q '"eratrans-mcp"'
+          mkdir -p /tmp/ci_game/CSV /tmp/ci_game/ERB
+          printf 'コード,1000\nバージョン,100\n' > /tmp/ci_game/CSV/GameBase.csv
+          printf '@SYSTEM_TITLE\nPRINTL テスト\nWAIT\n' > /tmp/ci_game/ERB/MAIN.ERB
+          "$BIN" init --game /tmp/ci_game --db /tmp/ci_init.db | grep -q '"ok": true'
+          "$BIN" stats --db /tmp/ci_init.db | grep -q '"TotalFunctions": 1'
+
+      - name: Smoke test (Windows)
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bin = ".\dist\win-x64\eratrans.exe"
+          & $bin --help | Out-Null
+          $initReq = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}'
+          $mcpOut = $initReq | & $bin mcp --db "$env:TEMP\ci_mcp.db"
+          if ($mcpOut -notmatch '"eratrans-mcp"') { throw "MCP initialize failed" }
+          New-Item -ItemType Directory -Force -Path "$env:TEMP\ci_game\CSV", "$env:TEMP\ci_game\ERB" | Out-Null
+          Set-Content -Path "$env:TEMP\ci_game\CSV\GameBase.csv" -Value "コード,1000`nバージョン,100" -Encoding UTF8
+          Set-Content -Path "$env:TEMP\ci_game\ERB\MAIN.ERB" -Value "@SYSTEM_TITLE`nPRINTL テスト`nWAIT" -Encoding UTF8
+          $initOut = & $bin init --game "$env:TEMP\ci_game" --db "$env:TEMP\ci_init.db" | Out-String
+          if ($initOut -notmatch '"ok": true') { throw "init failed" }
+          $statsOut = & $bin stats --db "$env:TEMP\ci_init.db" | Out-String
+          if ($statsOut -notmatch '"TotalFunctions": 1') { throw "stats failed" }
+
+      - name: Stage archive contents
+        shell: bash
+        run: |
+          mkdir -p "stage/${{ matrix.rid }}"
+          cp "dist/${{ matrix.rid }}/${{ matrix.bin }}" "stage/${{ matrix.rid }}/"
+          cp README.md "stage/${{ matrix.rid }}/"
+          if [ -f mcp.example.json ]; then cp mcp.example.json "stage/${{ matrix.rid }}/"; fi
+
+      - name: Create archive (tar.gz)
+        if: matrix.ext == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          tar -czf "artifacts/eratrans-${{ matrix.rid }}.tar.gz" -C "stage/${{ matrix.rid }}" .
+
+      - name: Create archive (zip)
+        if: matrix.ext == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          Compress-Archive -Path "stage\${{ matrix.rid }}\*" -DestinationPath "artifacts\eratrans-${{ matrix.rid }}.zip" -Force
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eratrans-${{ matrix.rid }}
+          path: artifacts/*
+          retention-days: 7
+
+  release:
+    needs: package-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Rename assets with tag and compute SHA256
+        shell: bash
+        run: |
+          cd release-assets
+          TAG="${GITHUB_REF_NAME}"
+          mv eratrans-linux-x64.tar.gz "eratrans-${TAG}-linux-x64.tar.gz"
+          mv eratrans-win-x64.zip "eratrans-${TAG}-win-x64.zip"
+          sha256sum eratrans-*.tar.gz eratrans-*.zip > SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/eratrans-*.tar.gz
+            release-assets/eratrans-*.zip
+            release-assets/SHA256SUMS.txt
