@@ -50,7 +50,7 @@ public sealed class Utf16AndBatchTranslatorTests
             PRINTW UTF16テスト完了
             """, utf16LeBom);
         File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,体力\n", utf16LeBom);
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
 
         try
         {
@@ -110,7 +110,7 @@ public sealed class Utf16AndBatchTranslatorTests
             PRINTW ニューゲーム開始
             """);
         File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,体力\n");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
 
         try
         {
@@ -184,7 +184,7 @@ public sealed class Utf16AndBatchTranslatorTests
             PRINTFORML %CALLNAME:MASTER%の体力が回復した
             """);
         File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,体力\n");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
 
         try
         {
@@ -249,7 +249,7 @@ public sealed class Utf16AndBatchTranslatorTests
             PRINTW メッセージ三
             PRINTW メッセージ四
             """);
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
 
         try
         {
@@ -302,7 +302,7 @@ public sealed class Utf16AndBatchTranslatorTests
             @EVENTFIRST
             PRINTW テストメッセージ
             """);
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
 
         try
         {
@@ -339,7 +339,7 @@ public sealed class Utf16AndBatchTranslatorTests
             @EVENTFIRST
             PRINTW ドライランテスト
             """);
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
 
         try
         {
