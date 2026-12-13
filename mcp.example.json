@@ -1,11 +1,11 @@
 {
   "mcpServers": {
-    "eratrans": {
-      "command": "./eratrans",
+    "eraloc": {
+      "command": "./eraloc",
       "args": [
         "mcp",
         "--db",
-        "eratrans.db"
+        "eraloc.db"
       ]
     }
   }
