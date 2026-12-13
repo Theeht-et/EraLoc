@@ -396,6 +396,39 @@ public sealed partial class McpServer
                     offset = new { type = "integer", description = "Pagination offset (default 0)." }
                 }
             }
+        },
+        new
+        {
+            name = "eraloc_set_call_rules",
+            description = "Configure persistent Agent-reviewed CALL function allowlist/blocklist rules (after inspecting TopUnresolvedCalls with eraloc_read_source) and optionally re-extract immediately when gameDir is provided.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
+                    rules = new
+                    {
+                        type = "array",
+                        description = "List of CALL function rules [{funcName, mode ('Allow'|'Block'|'Remove'), argIndices (optional 0-based int[] for Allow), note}].",
+                        items = new
+                        {
+                            type = "object",
+                            properties = new
+                            {
+                                funcName = new { type = "string" },
+                                mode = new { type = "string", description = "Allow (extract specified argIndices or all args), Block (never extract and hide from TopUnresolvedCalls), or Remove (delete rule)." },
+                                argIndices = new { type = "array", items = new { type = "integer" }, description = "Optional 0-based argument indices to extract when mode='Allow' (omit to allow all string args)." },
+                                note = new { type = "string" }
+                            },
+                            required = new[] { "funcName", "mode" }
+                        }
+                    },
+                    merge = new { type = "boolean", description = "Merge/upsert into existing rules (default true) or replace all rules (false)." },
+                    gameDir = new { type = "string", description = "Optional game directory path; when provided, immediately re-runs extraction with the updated rules." }
+                },
+                required = new[] { "rules" }
+            }
         }
     ];
 }
