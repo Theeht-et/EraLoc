@@ -143,7 +143,9 @@ public sealed record ProjectStatsReport(
     int DoneUnique,
     int IgnoredUnique,
     double CompletionPercent,
-    IReadOnlyList<TierStats> Tiers
+    IReadOnlyList<TierStats> Tiers,
+    int ActiveLeasedBatches = 0,
+    int LeasedUnique = 0
 );
 
 public sealed record WriteBackOccurrence(
@@ -224,6 +226,18 @@ public sealed record IrBatchRecord(
     string LeasedUntil,
     string? CommittedAt,
     IReadOnlyDictionary<string, IrBatchItem> Items
+);
+
+public sealed record IrBatchSummary(
+    string BatchId,
+    TranslationTier Tier,
+    string Status,
+    string LeasedAt,
+    string LeasedUntil,
+    string? CommittedAt,
+    int ItemCount,
+    int PendingItemCount,
+    string? SampleRelFile
 );
 
 public sealed record TextOccurrenceSummary(

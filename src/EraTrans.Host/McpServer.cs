@@ -105,6 +105,7 @@ public sealed class McpServer
                 "eratrans_glossary_list" => CallGlossaryList(args),
                 "eratrans_glossary_upsert" => CallGlossaryUpsert(args),
                 "eratrans_release_batch" => CallReleaseBatch(args),
+                "eratrans_list_batches" => CallListBatches(args),
                 "eratrans_query_texts" => CallQueryTexts(args),
                 "eratrans_update_text" => CallUpdateText(args),
                 "eratrans_reset_texts" => CallResetTexts(args),
@@ -166,10 +167,8 @@ public sealed class McpServer
     private object CallNextIr(JsonObject args)
     {
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
-        string? tierStr = args["tier"]?.GetValue<string>();
-        var tier = Enum.TryParse<TranslationTier>(tierStr, true, out var parsed)
-            ? parsed
-            : TranslationTier.L1_CoreSkeleton;
+        var tier = ParseOptionalTranslationTier(args["tier"]?.GetValue<string>(), "tier")
+            ?? TranslationTier.L1_CoreSkeleton;
         int maxChars = args["maxChars"]?.GetValue<int>() ?? AgentTranslationDefaults.DefaultMaxChunkChars;
         int maxEntries = args["maxEntries"]?.GetValue<int>() ?? AgentTranslationDefaults.DefaultMaxChunkEntries;
         bool csvFirst = args["csvFirst"]?.GetValue<bool>() ?? true;
@@ -302,6 +301,17 @@ public sealed class McpServer
         return new { ok = true, dbPath, batchId, released };
     }
 
+    private object CallListBatches(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string? status = args["status"]?.GetValue<string>() ?? "leased";
+        int limit = args["limit"]?.GetValue<int>() ?? 50;
+
+        using var store = new SqliteStore(dbPath);
+        var batches = store.ListIrBatches(status, limit);
+        return new { ok = true, dbPath, count = batches.Count, batches };
+    }
+
     private object CallQueryTexts(JsonObject args)
     {
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
@@ -346,6 +356,15 @@ public sealed class McpServer
         using var store = new SqliteStore(dbPath);
         var report = store.ResetTexts(textHashes, relFile, funcName, fromStage, includeVerified);
         return new { ok = true, dbPath, report };
+    }
+
+    private static TranslationTier? ParseOptionalTranslationTier(string? raw, string paramName)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (!Enum.TryParse<TranslationTier>(raw.Trim(), true, out var parsed) || !Enum.IsDefined(parsed))
+            throw new ArgumentException($"Invalid {paramName} '{raw}'. Allowed values: L0_DeadOrNoise, L1_CoreSkeleton, L2_ReachableGameplay, L3_BulkContentAndKojo.");
+        return parsed;
     }
 
     private static TextStage? ParseOptionalTextStage(string? raw, string paramName)
@@ -580,6 +599,21 @@ public sealed class McpServer
                     batchId = new { type = "string", description = "Leased batchId to release." }
                 },
                 required = new[] { "batchId" }
+            }
+        },
+        new
+        {
+            name = "eratrans_list_batches",
+            description = "List active or historical IR batch leases (batchId, tier, status, leasedUntil, itemCount, pendingItemCount, sampleRelFile).",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
+                    status = new { type = "string", description = "Optional status filter: leased (default), committed, released, all." },
+                    limit = new { type = "integer", description = "Max batches to return (default 50, max 200)." }
+                }
             }
         },
         new

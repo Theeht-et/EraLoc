@@ -44,7 +44,7 @@ For each chunk:
 2. Translate every `[2A]` / `[B9]` short-ID item into natural target-language prose while honoring `[GLOSSARY]` hints and branch context (`IF`/`CASE`).
 3. Commit via `eratrans_commit_ir` with `batchId` and `translations` (which runs the unified `TranslationLinter.ValidateCommit` gate).
 4. If any item is rejected, inspect the returned `LinterRejections` and `StoreRejectionDetails` (`Id`, `Original`, `Reason`, `RelFile`, `FuncName`, `LineNo`, `Hint`), fix the rejected IDs, and re-commit with the same `batchId` (already-accepted items are skipped automatically).
-5. If a subagent aborts mid-batch (or after `allowPartial: true`), call `eratrans_release_batch` (`batchId`) to release the lease immediately for other agents.
+5. If a subagent aborts mid-batch (or after `allowPartial: true`), use `eratrans_list_batches` to inspect active leases and call `eratrans_release_batch` (`batchId`) to release the lease immediately for other agents.
 6. To inspect, fix, or re-queue committed entries, use `eratrans_query_texts`, `eratrans_update_text`, and `eratrans_reset_texts` (`Verified` entries are protected unless `includeVerified: true`).
 
 ### Strict Rules (Never Violate)

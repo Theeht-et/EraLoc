@@ -47,6 +47,10 @@ public static class Program
                 "release-batch" => RunReleaseBatch(
                     GetArg("--db") ?? "eratrans.db",
                     GetArg("--batch") ?? throw new InvalidOperationException("Missing --batch <batchId>")),
+                "list-batches" => RunListBatches(
+                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--status") ?? "leased",
+                    int.TryParse(GetArg("--limit"), out int lblim) ? lblim : 50),
                 "translate" => RunTranslate(
                     dbPath: GetArg("--db") ?? "eratrans.db",
                     tierArg: GetArg("--tier"),
@@ -158,9 +162,8 @@ public static class Program
         string? filePrefix,
         int leaseSeconds)
     {
-        var tier = Enum.TryParse<TranslationTier>(tierArg, true, out var parsed)
-            ? parsed
-            : TranslationTier.L1_CoreSkeleton;
+        var tier = ParseOptionalTranslationTier(tierArg, "--tier")
+            ?? TranslationTier.L1_CoreSkeleton;
 
         using var store = new SqliteStore(dbPath);
         var proto = new PrunedIrProtocol();
@@ -202,9 +205,8 @@ public static class Program
         bool csvFirst,
         bool dryRun)
     {
-        var tier = Enum.TryParse<TranslationTier>(tierArg, true, out var parsed)
-            ? parsed
-            : TranslationTier.L1_CoreSkeleton;
+        var tier = ParseOptionalTranslationTier(tierArg, "--tier")
+            ?? TranslationTier.L1_CoreSkeleton;
 
         if (!dryRun && string.IsNullOrWhiteSpace(apiKey) && apiBase.Contains("openai.com", StringComparison.OrdinalIgnoreCase))
         {
@@ -277,6 +279,14 @@ public static class Program
         return 0;
     }
 
+    private static int RunListBatches(string dbPath, string status, int limit)
+    {
+        using var store = new SqliteStore(dbPath);
+        var batches = store.ListIrBatches(status, limit);
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, count = batches.Count, batches }, AgentTranslationDefaults.JsonOpts));
+        return 0;
+    }
+
     private static int RunQuery(
         string dbPath,
         string? relFile,
@@ -323,6 +333,15 @@ public static class Program
         var report = store.ResetTexts(hashes, relFile, funcName, fromStage, includeVerified);
         Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, report }, AgentTranslationDefaults.JsonOpts));
         return 0;
+    }
+
+    private static TranslationTier? ParseOptionalTranslationTier(string? raw, string argName)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (!Enum.TryParse<TranslationTier>(raw.Trim(), true, out var parsed) || !Enum.IsDefined(parsed))
+            throw new ArgumentException($"Invalid {argName} '{raw}'. Allowed values: L0_DeadOrNoise, L1_CoreSkeleton, L2_ReachableGameplay, L3_BulkContentAndKojo.");
+        return parsed;
     }
 
     private static TextStage? ParseOptionalTextStage(string? raw, string argName)
@@ -451,6 +470,7 @@ public static class Program
               next-ir   --db <path> [--tier L1_...] [--no-csv-first] [--file-prefix P]  Lease Pruned-IR batch for AI
               commit-ir --db <path> --batch <batchId> [--in <tr.json>] [--allow-partial] Commit {"id":"trans"} JSON by batchId
               release-batch --db <path> --batch <batchId>  Release an active leased batchId early
+              list-batches  --db <path> [--status leased] [--limit 50]  List IR batch leases
               query     --db <path> [--file F] [--func FN] [--stage S] [--search Q] [--hash H]  Query text entries
               update-text --db <path> --hash H [--translation T] [--stage S]  Update single entry
               reset-texts --db <path> [--hash H] [--file F] [--func FN] [--from-stage S]  Reset entries to Pending
