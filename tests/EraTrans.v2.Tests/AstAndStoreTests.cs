@@ -899,4 +899,75 @@ public sealed class AstAndStoreTests
         Assert.Equal("「早上好」", dlgAdj);
         Assert.Equal(0, dlgConsumed);
     }
+
+    [Fact]
+    public void SourceWriteBack_PopulatesStructuredSkippedItems_WithReasonAndHint()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_wb_skip_{Guid.NewGuid():N}");
+        string gameDir = Path.Combine(root, "game");
+        string outDir = Path.Combine(root, "out");
+        Directory.CreateDirectory(Path.Combine(gameDir, "ERB"));
+
+        File.WriteAllText(Path.Combine(gameDir, "ERB", "A.ERB"), """
+            @TEST_FN
+            PRINTL こんにちは
+            """);
+
+        try
+        {
+            var occurrences = new List<WriteBackOccurrence>
+            {
+                new("ERB/A.ERB", 2, 7, 12, "違う文字", "你好"),
+                new("ERB/MISSING.ERB", 1, 0, 3, "abc", "def")
+            };
+
+            var report = new SourceWriteBack().ApplyToDirectory(gameDir, outDir, occurrences);
+            Assert.Equal(2, report.SkippedOccurrences);
+            Assert.NotNull(report.SkippedItems);
+            Assert.Equal(2, report.SkippedItems!.Count);
+            Assert.Contains(report.SkippedItems, s => s.Reason == "SPAN_MISMATCH" && s.RelFile == "ERB/A.ERB" && !string.IsNullOrWhiteSpace(s.Hint));
+            Assert.Contains(report.SkippedItems, s => s.Reason == "FILE_NOT_FOUND" && s.RelFile == "ERB/MISSING.ERB" && !string.IsNullOrWhiteSpace(s.Hint));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void EmueraVerifier_VerifyWithBaseline_DetectsNewDiagnosticsAndLevelDeltas()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_vdiff_{Guid.NewGuid():N}");
+        string baseDir = Path.Combine(root, "base");
+        string outDir = Path.Combine(root, "out");
+        Directory.CreateDirectory(Path.Combine(baseDir, "ERB"));
+        Directory.CreateDirectory(Path.Combine(baseDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(outDir, "ERB"));
+        Directory.CreateDirectory(Path.Combine(outDir, "CSV"));
+
+        File.WriteAllText(Path.Combine(baseDir, "CSV", "GameBase.csv"), "タイトル,TestGame\n");
+        File.WriteAllText(Path.Combine(baseDir, "ERB", "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL テスト
+            """);
+
+        File.WriteAllText(Path.Combine(outDir, "CSV", "GameBase.csv"), "タイトル,TestGame\n");
+        File.WriteAllText(Path.Combine(outDir, "ERB", "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            IF FLAG:0 == 1
+                PRINTL 测试
+            """);
+
+        try
+        {
+            var diff = new EmueraVerifier().VerifyWithBaseline(outDir, baseDir);
+            Assert.True(diff.NewLevel2 > 0 || diff.NewLevel3 > 0);
+            Assert.NotEmpty(diff.NewDiagnostics);
+            Assert.All(diff.NewDiagnostics, d => Assert.False(Path.IsPathRooted(d.File ?? "")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }
