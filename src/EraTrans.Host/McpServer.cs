@@ -111,6 +111,9 @@ public sealed partial class McpServer
                 "eraloc_update_text" => CallUpdateText(args),
                 "eraloc_reset_texts" => CallResetTexts(args),
                 "eraloc_run_batch" => CallRunBatch(args),
+                "eraloc_read_source" => CallReadSource(args),
+                "eraloc_scan_unextracted" => CallScanUnextracted(args),
+                "eraloc_diagnostics" => CallDiagnostics(args),
                 _ => throw new ArgumentException($"Unknown tool: {toolName}")
             };
 
@@ -166,7 +169,21 @@ public sealed partial class McpServer
         using var store = new SqliteStore(dbPath);
         var proto = new PrunedIrProtocol();
         var payload = proto.BuildNextIr(store, tier, maxChars, maxEntries, csvFirst, filePrefix, leaseSeconds);
-        return new { ok = true, payload };
+        if (payload is not null)
+            return new { ok = true, payload };
+
+        var stats = store.GetStats();
+        var pendingByTier = new Dictionary<string, int>();
+        string? nextAvailableTier = null;
+        foreach (var ts in stats.Tiers)
+        {
+            if (ts.Tier == TranslationTier.L0_DeadOrNoise)
+                continue;
+            pendingByTier[ts.Tier.ToString()] = ts.Pending;
+            if (nextAvailableTier is null && ts.Pending > 0)
+                nextAvailableTier = ts.Tier.ToString();
+        }
+        return new { ok = true, payload, nextAvailableTier, pendingByTier };
     }
 
     private object CallCommitIr(JsonObject args)
@@ -364,6 +381,7 @@ public sealed partial class McpServer
             ? (JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), AgentTranslationDefaults.JsonOpts) ?? [])
             : [];
         string? overlayPath = args["overlayPath"]?.GetValue<string>();
+        bool includeOutputPreview = args["includeOutputPreview"]?.GetValue<bool>() ?? false;
 
         return HostWorkflows.RunBatch(
             gameDir: gameDir,
@@ -373,7 +391,52 @@ public sealed partial class McpServer
             maxLineWidthChars: maxLineWidthChars,
             maxLineWidthPx: maxLineWidthPx,
             checkUnresolvedPlaceholders: checkPlaceholders,
-            coverageScopeFunctions: scopeFunctions);
+            coverageScopeFunctions: scopeFunctions,
+            includeOutputPreview: includeOutputPreview);
+    }
+
+    private object CallReadSource(JsonObject args)
+    {
+        string gameDir = args["gameDir"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing required argument: gameDir");
+        string relFile = args["relFile"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing required argument: relFile");
+        int? startLine = args["startLine"]?.GetValue<int>();
+        int? endLine = args["endLine"]?.GetValue<int>();
+        int? aroundLine = args["aroundLine"]?.GetValue<int>();
+        int contextLines = args["contextLines"]?.GetValue<int>() ?? 15;
+        int maxLines = args["maxLines"]?.GetValue<int>() ?? 120;
+
+        var report = HostWorkflows.ReadSource(gameDir, relFile, startLine, endLine, aroundLine, contextLines, maxLines);
+        return new { ok = true, report };
+    }
+
+    private object CallScanUnextracted(JsonObject args)
+    {
+        string gameDir = args["gameDir"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing required argument: gameDir");
+        string? dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string? filePrefix = args["filePrefix"]?.GetValue<string>();
+        string? category = args["category"]?.GetValue<string>();
+        int limit = args["limit"]?.GetValue<int>() ?? 100;
+        int offset = args["offset"]?.GetValue<int>() ?? 0;
+
+        var report = HostWorkflows.ScanUnextracted(gameDir, dbPath, filePrefix, category, limit, offset);
+        return new { ok = true, report };
+    }
+
+    private object CallDiagnostics(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        bool includeIgnored = args["includeIgnored"]?.GetValue<bool>() ?? true;
+        bool includeL0 = args["includeL0"]?.GetValue<bool>() ?? false;
+        string? search = args["search"]?.GetValue<string>();
+        int limit = args["limit"]?.GetValue<int>() ?? 100;
+        int offset = args["offset"]?.GetValue<int>() ?? 0;
+
+        using var store = new SqliteStore(dbPath);
+        var report = store.GetDiagnosticsReport(includeIgnored, includeL0, search, limit, offset);
+        return new { ok = true, dbPath, report };
     }
 
     private static string MakeError(JsonNode? id, int code, string message) =>
