@@ -104,6 +104,9 @@ public sealed class McpServer
                 "eratrans_lint" => CallLint(args),
                 "eratrans_glossary_list" => CallGlossaryList(args),
                 "eratrans_glossary_upsert" => CallGlossaryUpsert(args),
+                "eratrans_query_texts" => CallQueryTexts(args),
+                "eratrans_update_text" => CallUpdateText(args),
+                "eratrans_reset_texts" => CallResetTexts(args),
                 "eratrans_run_batch" => CallRunBatch(args),
                 _ => throw new ArgumentException($"Unknown tool: {toolName}")
             };
@@ -168,32 +171,32 @@ public sealed class McpServer
             : TranslationTier.L1_CoreSkeleton;
         int maxChars = args["maxChars"]?.GetValue<int>() ?? AgentTranslationDefaults.DefaultMaxChunkChars;
         int maxEntries = args["maxEntries"]?.GetValue<int>() ?? AgentTranslationDefaults.DefaultMaxChunkEntries;
+        bool csvFirst = args["csvFirst"]?.GetValue<bool>() ?? true;
+        string? filePrefix = args["filePrefix"]?.GetValue<string>();
+        int leaseSeconds = args["leaseSeconds"]?.GetValue<int>() ?? 600;
 
         using var store = new SqliteStore(dbPath);
         var proto = new PrunedIrProtocol();
-        var payload = proto.BuildNextIr(store, tier, maxChars, maxEntries);
+        var payload = proto.BuildNextIr(store, tier, maxChars, maxEntries, csvFirst, filePrefix, leaseSeconds);
         return new { ok = true, payload };
     }
 
     private object CallCommitIr(JsonObject args)
     {
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string batchId = args["batchId"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing required argument: batchId");
         var translationsNode = args["translations"]
             ?? throw new ArgumentException("Missing required argument: translations");
-        var idMapNode = args["idMap"]
-            ?? throw new ArgumentException("Missing required argument: idMap");
         bool allowPartial = args["allowPartial"]?.GetValue<bool>() ?? false;
 
         string aiJson = translationsNode is JsonValue tv && tv.TryGetValue<string>(out var aiStr)
             ? aiStr
             : translationsNode.ToJsonString();
-        string mapJson = idMapNode is JsonValue mv && mv.TryGetValue<string>(out var mapStr)
-            ? mapStr
-            : idMapNode.ToJsonString();
 
         using var store = new SqliteStore(dbPath);
         var proto = new PrunedIrProtocol();
-        return proto.CommitIr(store, aiJson, mapJson, allowPartial);
+        return proto.CommitIr(store, batchId, aiJson, allowPartial);
     }
 
     private object CallExport(JsonObject args)
@@ -214,7 +217,6 @@ public sealed class McpServer
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
         bool preserveCsvIds = args["preserveCsvIdentifiers"]?.GetValue<bool>() ?? true;
         bool verify = args["verify"]?.GetValue<bool>() ?? false;
-
         return ApplyWorkflow.Execute(gameDir, outDir, dbPath, preserveCsvIds, verify);
     }
 
@@ -288,6 +290,55 @@ public sealed class McpServer
         return new { ok = true, dbPath, upserted };
     }
 
+    private object CallQueryTexts(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string? relFile = args["relFile"]?.GetValue<string>();
+        string? funcName = args["funcName"]?.GetValue<string>();
+        string? stageStr = args["stage"]?.GetValue<string>();
+        TextStage? stage = Enum.TryParse<TextStage>(stageStr, true, out var parsedStage) ? parsedStage : null;
+        string? search = args["search"]?.GetValue<string>();
+        string? textHash = args["textHash"]?.GetValue<string>();
+        int limit = args["limit"]?.GetValue<int>() ?? 50;
+        int offset = args["offset"]?.GetValue<int>() ?? 0;
+
+        using var store = new SqliteStore(dbPath);
+        var result = store.QueryTexts(relFile, funcName, stage, search, textHash, limit, offset);
+        return new { ok = true, dbPath, totalMatched = result.TotalMatched, items = result.Items };
+    }
+
+    private object CallUpdateText(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string textHash = args["textHash"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing required argument: textHash");
+        string? translation = args["translation"]?.GetValue<string>();
+        string? stageStr = args["stage"]?.GetValue<string>();
+        TextStage? stage = Enum.TryParse<TextStage>(stageStr, true, out var parsedStage) ? parsedStage : null;
+        bool strict = args["strict"]?.GetValue<bool>() ?? true;
+
+        using var store = new SqliteStore(dbPath);
+        var report = store.UpdateText(textHash, translation, stage, strict);
+        return new { ok = report.RejectedCount == 0, dbPath, report };
+    }
+
+    private object CallResetTexts(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        var textHashes = args["textHashes"] is JsonArray arr
+            ? arr.Select(n => n?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).ToList()
+            : null;
+        string? relFile = args["relFile"]?.GetValue<string>();
+        string? funcName = args["funcName"]?.GetValue<string>();
+        string? stageStr = args["fromStage"]?.GetValue<string>();
+        TextStage? fromStage = Enum.TryParse<TextStage>(stageStr, true, out var parsedStage) ? parsedStage : null;
+        bool includeVerified = args["includeVerified"]?.GetValue<bool>() ?? false;
+
+        using var store = new SqliteStore(dbPath);
+        var report = store.ResetTexts(textHashes, relFile, funcName, fromStage, includeVerified);
+        return new { ok = true, dbPath, report };
+    }
+
     private object CallRunBatch(JsonObject args)
     {
         string gameDir = args["gameDir"]?.GetValue<string>()
@@ -357,7 +408,7 @@ public sealed class McpServer
         new
         {
             name = "eratrans_next_ir",
-            description = "Fetch the next pending translation chunk in token-saving Pruned-IR format (2-char alphanumeric IDs e.g. 2A/B9, branch diff, inline [CONCAT_GROUP], mini-glossary) along with IdMap.",
+            description = "Lease the next pending translation chunk in token-saving Pruned-IR format (2-char alphanumeric IDs e.g. 2A/B9, branch diff, inline [CONCAT_GROUP], mini-glossary) with concurrency-safe server-side batchId.",
             inputSchema = new
             {
                 type = "object",
@@ -366,25 +417,28 @@ public sealed class McpServer
                     dbPath = new { type = "string", description = "Optional path to eratrans.db." },
                     tier = new { type = "string", description = "TranslationTier (L1_CoreSkeleton, L2_ReachableGameplay, L3_BulkContentAndKojo)." },
                     maxChars = new { type = "integer", description = "Maximum Japanese characters per chunk (default 4000)." },
-                    maxEntries = new { type = "integer", description = "Maximum unique entries per chunk (default 80)." }
+                    maxEntries = new { type = "integer", description = "Maximum unique entries per chunk (default 80)." },
+                    csvFirst = new { type = "boolean", description = "Prioritize CSV entries before ERB entries (default true)." },
+                    filePrefix = new { type = "string", description = "Optional relative file prefix filter (e.g. ERB/KOJO/) for parallel subagent sharding." },
+                    leaseSeconds = new { type = "integer", description = "Batch lease duration in seconds (default 600)." }
                 }
             }
         },
         new
         {
             name = "eratrans_commit_ir",
-            description = "Commit Pruned-IR translations ({\"2A\": \"...\"}) using the IdMap returned by eratrans_next_ir, running Emuera Linter (placeholders, \\@...\\@ balance, HTML_PRINT attributes) and glossary consistency checks during SQLite strict commit.",
+            description = "Commit Pruned-IR translations ({\"2A\": \"...\"}) by batchId returned from eratrans_next_ir, running Emuera Linter and glossary consistency checks during SQLite strict commit.",
             inputSchema = new
             {
                 type = "object",
                 properties = new
                 {
                     dbPath = new { type = "string", description = "Optional path to eratrans.db." },
+                    batchId = new { type = "string", description = "Leased batchId returned by eratrans_next_ir." },
                     translations = new { type = "object", description = "JSON object (or JSON string) mapping 2-char alphanumeric IDs like 2A or B9 to translated strings." },
-                    idMap = new { type = "object", description = "IdMap object (or JSON string) returned by eratrans_next_ir." },
                     allowPartial = new { type = "boolean", description = "Optional. Skip missing ID errors for partial commits (already-translated IDs are always skipped automatically)." }
                 },
-                required = new[] { "translations", "idMap" }
+                required = new[] { "batchId", "translations" }
             }
         },
         new
@@ -493,6 +547,62 @@ public sealed class McpServer
                     }
                 },
                 required = new[] { "entries" }
+            }
+        },
+        new
+        {
+            name = "eratrans_query_texts",
+            description = "Search or inspect extracted text entries and their current translation/stage by file, function, stage, keyword, or textHash.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
+                    relFile = new { type = "string", description = "Optional relative file filter." },
+                    funcName = new { type = "string", description = "Optional function name filter." },
+                    stage = new { type = "string", description = "Optional stage filter (Pending, Ignored, Translated, Verified)." },
+                    search = new { type = "string", description = "Optional substring match on original or translation." },
+                    textHash = new { type = "string", description = "Optional exact text_hash." },
+                    limit = new { type = "integer", description = "Max items to return (default 50, max 200)." },
+                    offset = new { type = "integer", description = "Pagination offset (default 0)." }
+                }
+            }
+        },
+        new
+        {
+            name = "eratrans_update_text",
+            description = "Directly update a single text entry translation and/or stage (Pending, Ignored, Translated, Verified) by textHash.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
+                    textHash = new { type = "string", description = "Target text_hash." },
+                    translation = new { type = "string", description = "Optional updated translation text." },
+                    stage = new { type = "string", description = "Optional target stage (Pending, Ignored, Translated, Verified)." },
+                    strict = new { type = "boolean", description = "Run strict Linter validation on Translated/Verified updates (default true)." }
+                },
+                required = new[] { "textHash" }
+            }
+        },
+        new
+        {
+            name = "eratrans_reset_texts",
+            description = "Reset translated/ignored entries back to Pending by textHashes, relFile, funcName, or fromStage (Verified entries are protected unless includeVerified=true).",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
+                    textHashes = new { type = "array", items = new { type = "string" }, description = "Optional list of text_hash values to reset." },
+                    relFile = new { type = "string", description = "Optional relative file filter." },
+                    funcName = new { type = "string", description = "Optional function name filter." },
+                    fromStage = new { type = "string", description = "Optional stage filter (e.g. Translated, Ignored)." },
+                    includeVerified = new { type = "boolean", description = "Also reset Verified entries (default false)." }
+                }
             }
         },
         new

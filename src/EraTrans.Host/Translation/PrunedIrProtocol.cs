@@ -19,6 +19,17 @@ public sealed record PrunedIrEntryMeta(
 
 public sealed record PrunedIrPayload(
     bool Ok,
+    string BatchId,
+    string FuncName,
+    string RelFile,
+    TranslationTier Tier,
+    int ItemCount,
+    int IrChars,
+    string IrPrompt
+);
+
+public sealed record PrunedIrCompiledChunk(
+    bool Ok,
     string ChunkId,
     string FuncName,
     string RelFile,
@@ -50,7 +61,8 @@ public sealed record CommitIrReport(
     [property: JsonPropertyName("storeRejectedCount")] int StoreRejectedCount,
     [property: JsonPropertyName("storeRejections")] IReadOnlyList<CommitRejection> StoreRejections,
     [property: JsonPropertyName("warningCount")] int WarningCount = 0,
-    [property: JsonPropertyName("warnings")] IReadOnlyList<IrLinterIssue>? Warnings = null
+    [property: JsonPropertyName("warnings")] IReadOnlyList<IrLinterIssue>? Warnings = null,
+    [property: JsonPropertyName("storeRejectionDetails")] IReadOnlyList<IrLinterIssue>? StoreRejectionDetails = null
 );
 
 public sealed partial class PrunedIrProtocol
@@ -69,22 +81,51 @@ public sealed partial class PrunedIrProtocol
         TranslationTier tier,
         int maxChars = AgentTranslationDefaults.DefaultMaxChunkChars,
         int maxEntries = AgentTranslationDefaults.DefaultMaxChunkEntries,
-        bool csvFirst = true)
+        bool csvFirst = true,
+        string? filePrefix = null,
+        int leaseSeconds = 600)
     {
-        AgentWorkChunk? chunk = null;
+        (string BatchId, AgentWorkChunk Chunk, IReadOnlyList<IrBatchItem> Items)? leased = null;
+        PrunedIrCompiledChunk? compiled = null;
+
+        IReadOnlyList<IrBatchItem> MapChunk(AgentWorkChunk c)
+        {
+            compiled = BuildIrFromChunk(c);
+            return compiled.IdMap.Select(kv => new IrBatchItem(
+                ShortId: kv.Key,
+                TextHash: kv.Value.Hash,
+                Original: kv.Value.Original,
+                CommandKind: kv.Value.CommandKind,
+                RelFile: kv.Value.RelFile ?? c.RelFile,
+                FuncName: kv.Value.FuncName ?? c.FuncName)).ToList();
+        }
+
         if (csvFirst)
         {
-            chunk = store.GetNextWorkChunk(TranslationTier.L1_CoreSkeleton, maxChars, maxEntries, csvOnly: true);
-            if (chunk is null && tier != TranslationTier.L1_CoreSkeleton)
+            leased = store.LeaseNextIrBatch(TranslationTier.L1_CoreSkeleton, maxChars, maxEntries, csvOnly: true, filePrefix, leaseSeconds, MapChunk);
+            if (leased is null && tier != TranslationTier.L1_CoreSkeleton)
             {
-                chunk = store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: true);
+                leased = store.LeaseNextIrBatch(tier, maxChars, maxEntries, csvOnly: true, filePrefix, leaseSeconds, MapChunk);
             }
         }
-        chunk ??= store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: csvFirst ? false : null);
-        return chunk is null ? null : BuildIrFromChunk(chunk);
+        leased ??= store.LeaseNextIrBatch(tier, maxChars, maxEntries, csvOnly: csvFirst ? false : null, filePrefix, leaseSeconds, MapChunk);
+
+        if (leased is null || compiled is null)
+            return null;
+
+        return new PrunedIrPayload(
+            Ok: true,
+            BatchId: leased.Value.BatchId,
+            FuncName: compiled.FuncName,
+            RelFile: compiled.RelFile,
+            Tier: compiled.Tier,
+            ItemCount: compiled.ItemCount,
+            IrChars: compiled.IrChars,
+            IrPrompt: compiled.IrPrompt
+        );
     }
 
-    public PrunedIrPayload BuildIrFromChunk(AgentWorkChunk chunk)
+    public PrunedIrCompiledChunk BuildIrFromChunk(AgentWorkChunk chunk)
     {
         var sb = new StringBuilder();
 
@@ -219,7 +260,7 @@ public sealed partial class PrunedIrProtocol
             ? $"{distinctFuncs[0]} (+{distinctFuncs.Count - 1} funcs)"
             : (distinctFuncs.FirstOrDefault() ?? chunk.FuncName);
 
-        return new PrunedIrPayload(
+        return new PrunedIrCompiledChunk(
             Ok: true,
             ChunkId: chunk.ChunkId,
             FuncName: summaryFuncName,
@@ -232,30 +273,70 @@ public sealed partial class PrunedIrProtocol
         );
     }
 
-    public CommitIrReport CommitIr(SqliteStore store, string aiJson, string mapJson, bool allowPartial = false)
+    public CommitIrReport CommitIr(SqliteStore store, string batchId, string aiJson, bool allowPartial = false)
     {
+        var batch = store.GetIrBatch(batchId);
+        if (batch is null)
+        {
+            return new CommitIrReport(
+                Ok: false, AcceptedCount: 0, PropagatedOccurrences: 0,
+                LinterRejectedCount: 1,
+                LinterRejections: [new IrLinterIssue("", "", "", "", $"Unknown batchId '{batchId}'.", Hint: "Call eratrans_next_ir to acquire a valid batchId.")],
+                StoreRejectedCount: 0, StoreRejections: []);
+        }
+        if (batch.Status == "committed")
+        {
+            return new CommitIrReport(
+                Ok: false, AcceptedCount: 0, PropagatedOccurrences: 0,
+                LinterRejectedCount: 1,
+                LinterRejections: [new IrLinterIssue("", "", "", "", $"Batch '{batchId}' has already been committed.", Hint: "Call eratrans_next_ir to acquire the next pending batch.")],
+                StoreRejectedCount: 0, StoreRejections: []);
+        }
+        if (batch.Status != "leased")
+        {
+            return new CommitIrReport(
+                Ok: false, AcceptedCount: 0, PropagatedOccurrences: 0,
+                LinterRejectedCount: 1,
+                LinterRejections: [new IrLinterIssue("", "", "", "", $"Batch '{batchId}' lease has expired or been released (status: {batch.Status}).", Hint: "Call eratrans_next_ir to acquire a fresh batch.")],
+                StoreRejectedCount: 0, StoreRejections: []);
+        }
+
         string cleanAiJson = StripMarkdownCodeFence(aiJson);
         var rawAiDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(cleanAiJson, AgentTranslationDefaults.JsonOpts)
             ?? throw new InvalidOperationException("Failed to parse AI JSON object.");
         var aiDict = new Dictionary<string, JsonElement>(rawAiDict, StringComparer.OrdinalIgnoreCase);
-        var mapDict = ParseIdMap(mapJson);
 
         var pendingCommits = new List<AgentCommitItem>();
-        var idByHash = new Dictionary<string, (string Sid, PrunedIrEntryMeta Meta, string Translation)>(StringComparer.Ordinal);
+        var idByHash = new Dictionary<string, (string Sid, IrBatchItem Item, string Translation)>(StringComparer.Ordinal);
         var linterIssues = new List<IrLinterIssue>();
         HashSet<string>? alreadyTranslated = null;
 
-        foreach (var (sid, meta) in mapDict)
+        foreach (var key in aiDict.Keys)
+        {
+            if (!batch.Items.ContainsKey(key.Trim()))
+            {
+                linterIssues.Add(new IrLinterIssue(
+                    key.Trim(), "", "", "",
+                    $"Unknown id [{key.Trim()}] not found in batch '{batchId}'.",
+                    Hint: "Remove unknown IDs or check that you are committing against the matching batchId."));
+            }
+        }
+
+        foreach (var (sid, item) in batch.Items)
         {
             if (!aiDict.TryGetValue(sid, out var valEl))
             {
                 if (allowPartial)
                     continue;
-                alreadyTranslated ??= store.GetTranslatedHashes(mapDict.Values.Select(m => m.Hash));
-                if (alreadyTranslated.Contains(meta.Hash))
+                alreadyTranslated ??= store.GetTranslatedHashes(batch.Items.Values.Select(m => m.TextHash));
+                if (alreadyTranslated.Contains(item.TextHash))
                     continue;
 
-                linterIssues.Add(new IrLinterIssue(sid, meta.Hash, meta.Original, "", $"Missing translation for id [{sid}]", meta.RelFile, meta.FuncName, meta.CommandKind, "Provide a translation for this ID or pass allowPartial=true."));
+                linterIssues.Add(new IrLinterIssue(
+                    sid, item.TextHash, item.Original, "",
+                    $"Missing translation for id [{sid}]",
+                    item.RelFile, item.FuncName, item.CommandKind,
+                    "Provide a translation for this ID or pass allowPartial=true."));
                 continue;
             }
 
@@ -263,13 +344,30 @@ public sealed partial class PrunedIrProtocol
                 ? valEl.GetString() ?? ""
                 : valEl.ToString();
 
-            pendingCommits.Add(new AgentCommitItem(meta.Hash, translation, TextStage.Translated));
-            idByHash[meta.Hash] = (sid, meta, translation);
+            pendingCommits.Add(new AgentCommitItem(item.TextHash, translation, TextStage.Translated));
+            idByHash[item.TextHash] = (sid, item, translation);
         }
 
         CommitReport storeReport = pendingCommits.Count > 0
             ? store.CommitTranslations(pendingCommits, strict: true, checkGlossary: true)
             : new CommitReport(0, 0, 0, []);
+
+        var storeRejectionDetails = new List<IrLinterIssue>();
+        foreach (var rej in storeReport.Rejections)
+        {
+            string sid = "";
+            string original = "";
+            string translation = "";
+            if (idByHash.TryGetValue(rej.Hash, out var info))
+            {
+                sid = info.Sid;
+                original = info.Item.Original;
+                translation = info.Translation;
+            }
+            storeRejectionDetails.Add(new IrLinterIssue(
+                sid, rej.Hash, original, translation, rej.Reason,
+                rej.RelFile, rej.FuncName, rej.CommandKind, rej.Hint));
+        }
 
         var warningIssues = new List<IrLinterIssue>();
         if (storeReport.Warnings is { Count: > 0 })
@@ -282,7 +380,7 @@ public sealed partial class PrunedIrProtocol
                 if (!string.IsNullOrEmpty(gw.TextHash) && idByHash.TryGetValue(gw.TextHash, out var info))
                 {
                     sid = info.Sid;
-                    original = info.Meta.Original;
+                    original = info.Item.Original;
                     translation = info.Translation;
                 }
 
@@ -299,8 +397,23 @@ public sealed partial class PrunedIrProtocol
             }
         }
 
+        bool ok = linterIssues.Count == 0 && storeReport.RejectedCount == 0;
+        if (ok)
+        {
+            var doneHashes = store.GetTranslatedHashes(batch.Items.Values.Select(m => m.TextHash));
+            bool allDone = batch.Items.Values.All(m => doneHashes.Contains(m.TextHash));
+            if (allDone || !allowPartial)
+                store.MarkBatchCommitted(batchId);
+            else
+                store.RefreshBatchLease(batchId);
+        }
+        else
+        {
+            store.RefreshBatchLease(batchId);
+        }
+
         return new CommitIrReport(
-            Ok: linterIssues.Count == 0 && storeReport.RejectedCount == 0,
+            Ok: ok,
             AcceptedCount: storeReport.AcceptedCount,
             PropagatedOccurrences: storeReport.PropagatedOccurrences,
             LinterRejectedCount: linterIssues.Count,
@@ -308,7 +421,8 @@ public sealed partial class PrunedIrProtocol
             StoreRejectedCount: storeReport.RejectedCount,
             StoreRejections: storeReport.Rejections,
             WarningCount: warningIssues.Count,
-            Warnings: warningIssues
+            Warnings: warningIssues,
+            StoreRejectionDetails: storeRejectionDetails
         );
     }
 
@@ -522,24 +636,5 @@ public sealed partial class PrunedIrProtocol
         return body.Trim();
     }
 
-    private static Dictionary<string, PrunedIrEntryMeta> ParseIdMap(string mapJson)
-    {
-        string cleanMap = StripMarkdownCodeFence(mapJson);
-        using var doc = JsonDocument.Parse(cleanMap);
-        if (doc.RootElement.ValueKind != JsonValueKind.Object)
-            throw new InvalidOperationException("Failed to parse ID map JSON.");
 
-        foreach (var prop in doc.RootElement.EnumerateObject())
-        {
-            if (string.Equals(prop.Name, "idMap", StringComparison.OrdinalIgnoreCase)
-                && prop.Value.ValueKind == JsonValueKind.Object)
-            {
-                return prop.Value.Deserialize<Dictionary<string, PrunedIrEntryMeta>>(AgentTranslationDefaults.JsonOpts)
-                    ?? throw new InvalidOperationException("Failed to parse nested idMap JSON.");
-            }
-        }
-
-        return doc.RootElement.Deserialize<Dictionary<string, PrunedIrEntryMeta>>(AgentTranslationDefaults.JsonOpts)
-            ?? throw new InvalidOperationException("Failed to parse ID map JSON.");
-    }
 }

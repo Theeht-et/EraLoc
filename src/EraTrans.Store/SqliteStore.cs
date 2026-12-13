@@ -24,6 +24,7 @@ public sealed class SqliteStore : IDisposable
         cmd.CommandText = """
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL;
+            PRAGMA busy_timeout=10000;
 
             CREATE TABLE IF NOT EXISTS functions (
                 func_name   TEXT PRIMARY KEY,
@@ -70,6 +71,30 @@ public sealed class SqliteStore : IDisposable
             CREATE INDEX IF NOT EXISTS idx_occ_func ON occurrences(func_name);
             CREATE INDEX IF NOT EXISTS idx_occ_file ON occurrences(rel_file);
             CREATE INDEX IF NOT EXISTS idx_texts_tier_stage ON texts(tier, stage);
+
+            CREATE TABLE IF NOT EXISTS ir_batches (
+                batch_id     TEXT PRIMARY KEY,
+                tier         INTEGER NOT NULL,
+                status       TEXT NOT NULL DEFAULT 'leased',
+                leased_at    TEXT NOT NULL,
+                leased_until TEXT NOT NULL,
+                committed_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS ir_batch_items (
+                batch_id     TEXT NOT NULL,
+                short_id     TEXT NOT NULL,
+                text_hash    TEXT NOT NULL,
+                original     TEXT NOT NULL,
+                command_kind TEXT NOT NULL,
+                rel_file     TEXT NOT NULL,
+                func_name    TEXT NOT NULL,
+                PRIMARY KEY (batch_id, short_id),
+                UNIQUE (batch_id, text_hash)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_ir_batches_status ON ir_batches(status, leased_until);
+            CREATE INDEX IF NOT EXISTS idx_ir_batch_items_hash ON ir_batch_items(text_hash);
             """;
         cmd.ExecuteNonQuery();
     }
@@ -81,7 +106,7 @@ public sealed class SqliteStore : IDisposable
         using (var delOcc = _conn.CreateCommand())
         {
             delOcc.Transaction = tx;
-            delOcc.CommandText = "DELETE FROM occurrences; DELETE FROM functions;";
+            delOcc.CommandText = "DELETE FROM occurrences; DELETE FROM functions; UPDATE ir_batches SET status = 'released' WHERE status = 'leased';";
             delOcc.ExecuteNonQuery();
         }
 
@@ -223,7 +248,21 @@ public sealed class SqliteStore : IDisposable
         int maxChars = AgentTranslationDefaults.DefaultMaxChunkChars,
         int maxEntries = AgentTranslationDefaults.DefaultMaxChunkEntries,
         bool? csvOnly = null,
-        IReadOnlySet<string>? excludeHashes = null)
+        IReadOnlySet<string>? excludeHashes = null,
+        string? filePrefix = null)
+    {
+        return ReadNextWorkChunkInternal(tier, maxChars, maxEntries, csvOnly, excludeHashes, filePrefix, excludeActiveLeases: false, nowUtc: null);
+    }
+
+    private AgentWorkChunk? ReadNextWorkChunkInternal(
+        TranslationTier tier,
+        int maxChars,
+        int maxEntries,
+        bool? csvOnly,
+        IReadOnlySet<string>? excludeHashes,
+        string? filePrefix,
+        bool excludeActiveLeases,
+        string? nowUtc)
     {
         string csvFilter = csvOnly switch
         {
@@ -231,6 +270,21 @@ public sealed class SqliteStore : IDisposable
             false => "AND o.command_kind != 'CSV'",
             null => ""
         };
+        string fileFilter = string.IsNullOrWhiteSpace(filePrefix)
+            ? ""
+            : "AND o.rel_file LIKE $filePrefix ESCAPE '\\'";
+        string leaseFilter = excludeActiveLeases
+            ? """
+              AND NOT EXISTS (
+                  SELECT 1 FROM ir_batch_items bi
+                  JOIN ir_batches b ON b.batch_id = bi.batch_id
+                  WHERE bi.text_hash = t.text_hash
+                    AND b.status = 'leased'
+                    AND b.leased_until >= $nowUtc
+              )
+              """
+            : "";
+
         int fetchLimit = excludeHashes is { Count: > 0 }
             ? maxEntries + excludeHashes.Count
             : maxEntries;
@@ -240,13 +294,23 @@ public sealed class SqliteStore : IDisposable
             SELECT t.text_hash, t.original, o.rel_file, o.func_name, o.branch_path, o.csv_field, o.command_kind, o.block_label
             FROM texts t
             JOIN occurrences o ON o.text_hash = t.text_hash
-            WHERE t.stage = 0 AND t.tier = $tier {csvFilter}
+            WHERE t.stage = 0 AND t.tier = $tier {csvFilter} {fileFilter} {leaseFilter}
             GROUP BY t.text_hash
             ORDER BY o.rel_file, o.func_name, o.line_no
             LIMIT $limit;
             """;
         cmd.Parameters.AddWithValue("$tier", (int)tier);
         cmd.Parameters.AddWithValue("$limit", fetchLimit);
+        if (!string.IsNullOrWhiteSpace(filePrefix))
+        {
+            string normalized = filePrefix.Replace('\\', '/')
+                .Replace("\\", "\\\\")
+                .Replace("%", "\\%")
+                .Replace("_", "\\_");
+            cmd.Parameters.AddWithValue("$filePrefix", normalized + "%");
+        }
+        if (excludeActiveLeases)
+            cmd.Parameters.AddWithValue("$nowUtc", nowUtc!);
 
         var items = new List<AgentWorkItem>();
         int totalChars = 0;
@@ -817,6 +881,479 @@ public sealed class SqliteStore : IDisposable
         }
 
         return new LintReport(checkedCount, errorCount, warningCount, issues);
+    }
+
+    public (string BatchId, AgentWorkChunk Chunk, IReadOnlyList<IrBatchItem> Items)? LeaseNextIrBatch(
+        TranslationTier tier,
+        int maxChars,
+        int maxEntries,
+        bool? csvOnly,
+        string? filePrefix,
+        int leaseSeconds,
+        Func<AgentWorkChunk, IReadOnlyList<IrBatchItem>> itemMapper,
+        IReadOnlySet<string>? excludeHashes = null)
+    {
+        if (leaseSeconds <= 0) leaseSeconds = 600;
+
+        using var beginCmd = _conn.CreateCommand();
+        beginCmd.CommandText = "BEGIN IMMEDIATE;";
+        beginCmd.ExecuteNonQuery();
+
+        try
+        {
+            var now = DateTime.UtcNow;
+            string nowIso = now.ToString("O");
+            string untilIso = now.AddSeconds(leaseSeconds).ToString("O");
+
+            using (var expCmd = _conn.CreateCommand())
+            {
+                expCmd.CommandText = "UPDATE ir_batches SET status = 'released' WHERE status = 'leased' AND leased_until < $now;";
+                expCmd.Parameters.AddWithValue("$now", nowIso);
+                expCmd.ExecuteNonQuery();
+            }
+
+            var chunk = ReadNextWorkChunkInternal(
+                tier, maxChars, maxEntries, csvOnly, excludeHashes, filePrefix, excludeActiveLeases: true, nowUtc: nowIso);
+
+            if (chunk is null)
+            {
+                using var commitEmpty = _conn.CreateCommand();
+                commitEmpty.CommandText = "COMMIT;";
+                commitEmpty.ExecuteNonQuery();
+                return null;
+            }
+
+            var mappedItems = itemMapper(chunk);
+            string batchId = $"b_{Guid.NewGuid():N}"[..16];
+
+            using (var insBatch = _conn.CreateCommand())
+            {
+                insBatch.CommandText = """
+                    INSERT INTO ir_batches(batch_id, tier, status, leased_at, leased_until)
+                    VALUES ($bid, $tier, 'leased', $la, $lu);
+                    """;
+                insBatch.Parameters.AddWithValue("$bid", batchId);
+                insBatch.Parameters.AddWithValue("$tier", (int)tier);
+                insBatch.Parameters.AddWithValue("$la", nowIso);
+                insBatch.Parameters.AddWithValue("$lu", untilIso);
+                insBatch.ExecuteNonQuery();
+            }
+
+            using (var insItem = _conn.CreateCommand())
+            {
+                insItem.CommandText = """
+                    INSERT INTO ir_batch_items(batch_id, short_id, text_hash, original, command_kind, rel_file, func_name)
+                    VALUES ($bid, $sid, $h, $orig, $ck, $rf, $fn);
+                    """;
+                var pBid = insItem.Parameters.Add("$bid", SqliteType.Text);
+                var pSid = insItem.Parameters.Add("$sid", SqliteType.Text);
+                var pH = insItem.Parameters.Add("$h", SqliteType.Text);
+                var pOrig = insItem.Parameters.Add("$orig", SqliteType.Text);
+                var pCk = insItem.Parameters.Add("$ck", SqliteType.Text);
+                var pRf = insItem.Parameters.Add("$rf", SqliteType.Text);
+                var pFn = insItem.Parameters.Add("$fn", SqliteType.Text);
+
+                foreach (var item in mappedItems)
+                {
+                    pBid.Value = batchId;
+                    pSid.Value = item.ShortId;
+                    pH.Value = item.TextHash;
+                    pOrig.Value = item.Original;
+                    pCk.Value = item.CommandKind;
+                    pRf.Value = item.RelFile;
+                    pFn.Value = item.FuncName;
+                    insItem.ExecuteNonQuery();
+                }
+            }
+
+            using var commitCmd = _conn.CreateCommand();
+            commitCmd.CommandText = "COMMIT;";
+            commitCmd.ExecuteNonQuery();
+
+            return (batchId, chunk, mappedItems);
+        }
+        catch
+        {
+            try
+            {
+                using var rbCmd = _conn.CreateCommand();
+                rbCmd.CommandText = "ROLLBACK;";
+                rbCmd.ExecuteNonQuery();
+            }
+            catch { }
+            throw;
+        }
+    }
+
+    public IrBatchRecord? GetIrBatch(string batchId)
+    {
+        if (string.IsNullOrWhiteSpace(batchId)) return null;
+
+        string nowIso = DateTime.UtcNow.ToString("O");
+        using (var expCmd = _conn.CreateCommand())
+        {
+            expCmd.CommandText = "UPDATE ir_batches SET status = 'released' WHERE batch_id = $bid AND status = 'leased' AND leased_until < $now;";
+            expCmd.Parameters.AddWithValue("$bid", batchId);
+            expCmd.Parameters.AddWithValue("$now", nowIso);
+            expCmd.ExecuteNonQuery();
+        }
+
+        using var bCmd = _conn.CreateCommand();
+        bCmd.CommandText = """
+            SELECT tier, status, leased_at, leased_until, committed_at
+            FROM ir_batches
+            WHERE batch_id = $bid;
+            """;
+        bCmd.Parameters.AddWithValue("$bid", batchId);
+        using var r = bCmd.ExecuteReader();
+        if (!r.Read()) return null;
+
+        var tier = (TranslationTier)r.GetInt32(0);
+        string status = r.GetString(1);
+        string leasedAt = r.GetString(2);
+        string leasedUntil = r.GetString(3);
+        string? committedAt = r.IsDBNull(4) ? null : r.GetString(4);
+        r.Close();
+
+        var items = new Dictionary<string, IrBatchItem>(StringComparer.OrdinalIgnoreCase);
+        using var iCmd = _conn.CreateCommand();
+        iCmd.CommandText = """
+            SELECT short_id, text_hash, original, command_kind, rel_file, func_name
+            FROM ir_batch_items
+            WHERE batch_id = $bid
+            ORDER BY rowid;
+            """;
+        iCmd.Parameters.AddWithValue("$bid", batchId);
+        using var ir = iCmd.ExecuteReader();
+        while (ir.Read())
+        {
+            var item = new IrBatchItem(
+                ShortId: ir.GetString(0),
+                TextHash: ir.GetString(1),
+                Original: ir.GetString(2),
+                CommandKind: ir.GetString(3),
+                RelFile: ir.GetString(4),
+                FuncName: ir.GetString(5));
+            items[item.ShortId] = item;
+        }
+
+        return new IrBatchRecord(batchId, tier, status, leasedAt, leasedUntil, committedAt, items);
+    }
+
+    public void MarkBatchCommitted(string batchId)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE ir_batches
+            SET status = 'committed', committed_at = $now
+            WHERE batch_id = $bid;
+            """;
+        cmd.Parameters.AddWithValue("$bid", batchId);
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public void RefreshBatchLease(string batchId, int leaseSeconds = 600)
+    {
+        if (leaseSeconds <= 0) leaseSeconds = 600;
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE ir_batches
+            SET leased_until = $lu
+            WHERE batch_id = $bid AND status = 'leased';
+            """;
+        cmd.Parameters.AddWithValue("$bid", batchId);
+        cmd.Parameters.AddWithValue("$lu", DateTime.UtcNow.AddSeconds(leaseSeconds).ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public void ReleaseBatch(string batchId)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE ir_batches SET status = 'released' WHERE batch_id = $bid AND status = 'leased';";
+        cmd.Parameters.AddWithValue("$bid", batchId);
+        cmd.ExecuteNonQuery();
+    }
+
+    public TextQueryResult QueryTexts(
+        string? relFile = null,
+        string? funcName = null,
+        TextStage? stage = null,
+        string? search = null,
+        string? textHash = null,
+        int limit = 50,
+        int offset = 0)
+    {
+        if (limit <= 0) limit = 50;
+        if (limit > 200) limit = 200;
+        if (offset < 0) offset = 0;
+
+        var where = new List<string> { "1=1" };
+        using var cmd = _conn.CreateCommand();
+        using var countCmd = _conn.CreateCommand();
+
+        void AddParam(string name, object value)
+        {
+            cmd.Parameters.AddWithValue(name, value);
+            countCmd.Parameters.AddWithValue(name, value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(textHash))
+        {
+            where.Add("t.text_hash = $hash");
+            AddParam("$hash", textHash.Trim());
+        }
+        if (stage.HasValue)
+        {
+            where.Add("t.stage = $stage");
+            AddParam("$stage", (int)stage.Value);
+        }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            where.Add("(t.original LIKE $search ESCAPE '\\' OR t.translation LIKE $search ESCAPE '\\')");
+            string esc = search.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+            AddParam("$search", $"%{esc}%");
+        }
+        if (!string.IsNullOrWhiteSpace(relFile) || !string.IsNullOrWhiteSpace(funcName))
+        {
+            var occWhere = new List<string> { "o.text_hash = t.text_hash" };
+            if (!string.IsNullOrWhiteSpace(relFile))
+            {
+                occWhere.Add("o.rel_file LIKE $relFile ESCAPE '\\'");
+                string esc = relFile.Replace('\\', '/').Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+                AddParam("$relFile", $"%{esc}%");
+            }
+            if (!string.IsNullOrWhiteSpace(funcName))
+            {
+                occWhere.Add("o.func_name LIKE $funcName ESCAPE '\\'");
+                string esc = funcName.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+                AddParam("$funcName", $"%{esc}%");
+            }
+            where.Add($"EXISTS (SELECT 1 FROM occurrences o WHERE {string.Join(" AND ", occWhere)})");
+        }
+
+        string whereClause = string.Join(" AND ", where);
+        countCmd.CommandText = $"SELECT COUNT(*) FROM texts t WHERE {whereClause};";
+        int totalMatched = Convert.ToInt32(countCmd.ExecuteScalar());
+
+        cmd.CommandText = $"""
+            SELECT t.text_hash, t.original, t.translation, t.tier, t.stage,
+                   (SELECT COUNT(*) FROM occurrences o WHERE o.text_hash = t.text_hash) AS occ_count
+            FROM texts t
+            WHERE {whereClause}
+            ORDER BY t.tier, t.text_hash
+            LIMIT $limit OFFSET $offset;
+            """;
+        cmd.Parameters.AddWithValue("$limit", limit);
+        cmd.Parameters.AddWithValue("$offset", offset);
+
+        var rows = new List<(string Hash, string Orig, string Trans, TranslationTier Tier, TextStage Stage, int OccCount)>();
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                rows.Add((
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    (TranslationTier)reader.GetInt32(3),
+                    (TextStage)reader.GetInt32(4),
+                    reader.GetInt32(5)));
+            }
+        }
+
+        var items = new List<TextQueryEntry>(rows.Count);
+        using var occCmd = _conn.CreateCommand();
+        occCmd.CommandText = """
+            SELECT rel_file, func_name, line_no, command_kind
+            FROM occurrences
+            WHERE text_hash = $h
+            ORDER BY rel_file, line_no
+            LIMIT 5;
+            """;
+        var pOccH = occCmd.Parameters.Add("$h", SqliteType.Text);
+
+        foreach (var row in rows)
+        {
+            pOccH.Value = row.Hash;
+            var occs = new List<TextOccurrenceSummary>();
+            using var or = occCmd.ExecuteReader();
+            while (or.Read())
+            {
+                occs.Add(new TextOccurrenceSummary(
+                    or.GetString(0),
+                    or.GetString(1),
+                    or.GetInt32(2),
+                    or.GetString(3)));
+            }
+
+            items.Add(new TextQueryEntry(
+                row.Hash, row.Orig, row.Trans, row.Tier, row.Stage, row.OccCount, occs));
+        }
+
+        return new TextQueryResult(totalMatched, items);
+    }
+
+    public CommitReport UpdateText(
+        string textHash,
+        string? translation = null,
+        TextStage? stage = null,
+        bool strict = true,
+        bool checkGlossary = true)
+    {
+        if (string.IsNullOrWhiteSpace(textHash))
+            throw new ArgumentException("Missing textHash.");
+
+        using var readCmd = _conn.CreateCommand();
+        readCmd.CommandText = "SELECT translation, stage FROM texts WHERE text_hash = $h;";
+        readCmd.Parameters.AddWithValue("$h", textHash);
+        using var r = readCmd.ExecuteReader();
+        if (!r.Read())
+            return new CommitReport(0, 1, 0, [new CommitRejection(textHash, "text_hash not found")]);
+
+        string currentTrans = r.GetString(0);
+        var currentStage = (TextStage)r.GetInt32(1);
+        r.Close();
+
+        TextStage targetStage = stage ?? (translation is not null ? TextStage.Translated : currentStage);
+        string targetTrans = translation ?? (targetStage == TextStage.Pending ? "" : currentTrans);
+
+        var report = CommitTranslations(
+            [new AgentCommitItem(textHash, targetTrans, targetStage)],
+            strict: strict,
+            checkGlossary: checkGlossary);
+
+        if (report.AcceptedCount > 0 && targetStage == TextStage.Pending)
+        {
+            using var relCmd = _conn.CreateCommand();
+            relCmd.CommandText = """
+                UPDATE ir_batches SET status = 'released'
+                WHERE status = 'leased'
+                  AND batch_id IN (SELECT batch_id FROM ir_batch_items WHERE text_hash = $h);
+                """;
+            relCmd.Parameters.AddWithValue("$h", textHash);
+            relCmd.ExecuteNonQuery();
+        }
+
+        return report;
+    }
+
+    public TextResetReport ResetTexts(
+        IReadOnlyList<string>? textHashes = null,
+        string? relFile = null,
+        string? funcName = null,
+        TextStage? fromStage = null,
+        bool includeVerified = false)
+    {
+        bool hasHashes = textHashes is { Count: > 0 };
+        if (!hasHashes && string.IsNullOrWhiteSpace(relFile) && string.IsNullOrWhiteSpace(funcName) && !fromStage.HasValue)
+            throw new ArgumentException("At least one filter (textHashes, relFile, funcName, or fromStage) is required.");
+
+        var where = new List<string> { "t.stage != 0" };
+        using var selCmd = _conn.CreateCommand();
+
+        if (hasHashes)
+        {
+            var pNames = new List<string>(textHashes!.Count);
+            for (int i = 0; i < textHashes.Count; i++)
+            {
+                string pName = $"$h{i}";
+                pNames.Add(pName);
+                selCmd.Parameters.AddWithValue(pName, textHashes[i]);
+            }
+            where.Add($"t.text_hash IN ({string.Join(",", pNames)})");
+        }
+        if (fromStage.HasValue)
+        {
+            where.Add("t.stage = $fromStage");
+            selCmd.Parameters.AddWithValue("$fromStage", (int)fromStage.Value);
+        }
+        if (!string.IsNullOrWhiteSpace(relFile) || !string.IsNullOrWhiteSpace(funcName))
+        {
+            var occWhere = new List<string> { "o.text_hash = t.text_hash" };
+            if (!string.IsNullOrWhiteSpace(relFile))
+            {
+                occWhere.Add("o.rel_file LIKE $relFile ESCAPE '\\'");
+                string esc = relFile.Replace('\\', '/').Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+                selCmd.Parameters.AddWithValue("$relFile", $"%{esc}%");
+            }
+            if (!string.IsNullOrWhiteSpace(funcName))
+            {
+                occWhere.Add("o.func_name LIKE $funcName ESCAPE '\\'");
+                string esc = funcName.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+                selCmd.Parameters.AddWithValue("$funcName", $"%{esc}%");
+            }
+            where.Add($"EXISTS (SELECT 1 FROM occurrences o WHERE {string.Join(" AND ", occWhere)})");
+        }
+
+        selCmd.CommandText = $"SELECT t.text_hash, t.stage FROM texts t WHERE {string.Join(" AND ", where)};";
+        var toReset = new List<string>();
+        int skippedVerified = 0;
+        using (var r = selCmd.ExecuteReader())
+        {
+            while (r.Read())
+            {
+                string h = r.GetString(0);
+                var st = (TextStage)r.GetInt32(1);
+                if (st == TextStage.Verified && !includeVerified)
+                {
+                    skippedVerified++;
+                    continue;
+                }
+                toReset.Add(h);
+            }
+        }
+
+        if (toReset.Count == 0)
+            return new TextResetReport(0, skippedVerified, 0);
+
+        using var tx = _conn.BeginTransaction();
+        using var updCmd = _conn.CreateCommand();
+        updCmd.Transaction = tx;
+        updCmd.CommandText = "UPDATE texts SET stage = 0, translation = '', updated_utc = $utc WHERE text_hash = $h;";
+        var pUtc = updCmd.Parameters.Add("$utc", SqliteType.Text);
+        var pH = updCmd.Parameters.Add("$h", SqliteType.Text);
+        string utcNow = DateTime.UtcNow.ToString("O");
+
+        var batchIds = new HashSet<string>(StringComparer.Ordinal);
+        using var findBatchCmd = _conn.CreateCommand();
+        findBatchCmd.Transaction = tx;
+        findBatchCmd.CommandText = """
+            SELECT DISTINCT b.batch_id
+            FROM ir_batches b
+            JOIN ir_batch_items bi ON bi.batch_id = b.batch_id
+            WHERE b.status = 'leased' AND bi.text_hash = $h;
+            """;
+        var pFbH = findBatchCmd.Parameters.Add("$h", SqliteType.Text);
+
+        foreach (string h in toReset)
+        {
+            pUtc.Value = utcNow;
+            pH.Value = h;
+            updCmd.ExecuteNonQuery();
+
+            pFbH.Value = h;
+            using var br = findBatchCmd.ExecuteReader();
+            while (br.Read())
+                batchIds.Add(br.GetString(0));
+        }
+
+        int releasedBatches = 0;
+        if (batchIds.Count > 0)
+        {
+            using var relCmd = _conn.CreateCommand();
+            relCmd.Transaction = tx;
+            relCmd.CommandText = "UPDATE ir_batches SET status = 'released' WHERE batch_id = $bid AND status = 'leased';";
+            var pBid = relCmd.Parameters.Add("$bid", SqliteType.Text);
+            foreach (string bid in batchIds)
+            {
+                pBid.Value = bid;
+                releasedBatches += relCmd.ExecuteNonQuery();
+            }
+        }
+
+        tx.Commit();
+        return new TextResetReport(toReset.Count, skippedVerified, releasedBatches);
     }
 
     public void Dispose() => _conn.Dispose();
