@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using EraTrans.Core.Models;
 using EraTrans.Store;
@@ -118,8 +117,8 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
 
 public sealed record BatchTranslateOptions(
     TranslationTier Tier = TranslationTier.L1_CoreSkeleton,
-    int MaxChars = 4000,
-    int MaxEntries = 40,
+    int MaxChars = AgentTranslationDefaults.DefaultMaxChunkChars,
+    int MaxEntries = AgentTranslationDefaults.DefaultMaxChunkEntries,
     int MaxChunks = 0,
     int Concurrency = 1,
     bool CsvFirst = true,
@@ -159,13 +158,6 @@ public sealed record BatchTranslateReport(
 
 public sealed class BatchTranslator
 {
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
-
     private readonly SqliteStore _store;
     private readonly ILlmClient? _llm;
     private readonly SemaphoreSlim _storeLock = new(1, 1);
@@ -294,11 +286,15 @@ public sealed class BatchTranslator
 
                     if (parsedItems.Count > 0)
                     {
+                        var idByHash = new Dictionary<string, string>(StringComparer.Ordinal);
+                        foreach (var (sid, meta) in irPayload.IdMap)
+                            idByHash[meta.Hash] = sid;
+
                         CommitReport commitReport;
                         await _storeLock.WaitAsync(phaseCts.Token).ConfigureAwait(false);
                         try
                         {
-                            commitReport = _store.CommitTranslations(parsedItems, strict: true);
+                            commitReport = _store.CommitTranslations(parsedItems, strict: true, checkGlossary: true);
                         }
                         finally
                         {
@@ -307,6 +303,14 @@ public sealed class BatchTranslator
 
                         chunkAccepted += commitReport.AcceptedCount;
                         chunkPropagated += commitReport.PropagatedOccurrences;
+                        if (commitReport.Warnings is { Count: > 0 })
+                        {
+                            foreach (var w in commitReport.Warnings)
+                            {
+                                string tag = !string.IsNullOrEmpty(w.TextHash) && idByHash.TryGetValue(w.TextHash, out var sid) ? sid : (w.TextHash ?? "");
+                                chunkWarnings.Add($"Chunk {chunk.ChunkId} [{tag}] {w.Code}: {w.Message}");
+                            }
+                        }
                         var rejectedSet = commitReport.Rejections.Select(r => r.Hash).ToHashSet(StringComparer.Ordinal);
                         foreach (var p in parsedItems)
                         {
@@ -317,9 +321,6 @@ public sealed class BatchTranslator
                         if (commitReport.RejectedCount > 0)
                         {
                             chunkRetried = commitReport.RejectedCount;
-                            var idByHash = new Dictionary<string, string>(StringComparer.Ordinal);
-                            foreach (var (sid, meta) in irPayload.IdMap)
-                                idByHash[meta.Hash] = sid;
 
                             var rejectedIdMap = new Dictionary<string, PrunedIrEntryMeta>(StringComparer.OrdinalIgnoreCase);
                             foreach (var r in commitReport.Rejections)
@@ -339,11 +340,20 @@ public sealed class BatchTranslator
                                 await _storeLock.WaitAsync(phaseCts.Token).ConfigureAwait(false);
                                 try
                                 {
-                                    repairReport = _store.CommitTranslations(repairedItems, strict: true);
+                                    repairReport = _store.CommitTranslations(repairedItems, strict: true, checkGlossary: true);
                                 }
                                 finally
                                 {
                                     _storeLock.Release();
+                                }
+
+                                if (repairReport.Warnings is { Count: > 0 })
+                                {
+                                    foreach (var w in repairReport.Warnings)
+                                    {
+                                        string tag = !string.IsNullOrEmpty(w.TextHash) && idByHash.TryGetValue(w.TextHash, out var sid) ? sid : (w.TextHash ?? "");
+                                        chunkWarnings.Add($"Chunk {chunk.ChunkId} [{tag}] {w.Code}: {w.Message}");
+                                    }
                                 }
 
                                 chunkAccepted += repairReport.AcceptedCount;
@@ -534,6 +544,6 @@ public sealed class BatchTranslator
             rejectedItems = failed
         };
 
-        return JsonSerializer.Serialize(payload, JsonOpts);
+        return JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts);
     }
 }
