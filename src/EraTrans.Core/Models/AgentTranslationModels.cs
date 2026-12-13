@@ -143,7 +143,9 @@ public sealed record ProjectStatsReport(
     int DoneUnique,
     int IgnoredUnique,
     double CompletionPercent,
-    IReadOnlyList<TierStats> Tiers
+    IReadOnlyList<TierStats> Tiers,
+    int ActiveLeasedBatches = 0,
+    int LeasedUnique = 0
 );
 
 public sealed record WriteBackOccurrence(
@@ -226,6 +228,18 @@ public sealed record IrBatchRecord(
     IReadOnlyDictionary<string, IrBatchItem> Items
 );
 
+public sealed record IrBatchSummary(
+    string BatchId,
+    TranslationTier Tier,
+    string Status,
+    string LeasedAt,
+    string LeasedUntil,
+    string? CommittedAt,
+    int ItemCount,
+    int PendingItemCount,
+    string? SampleRelFile
+);
+
 public sealed record TextOccurrenceSummary(
     string RelFile,
     string FuncName,
@@ -252,6 +266,33 @@ public sealed record TextResetReport(
     int ResetCount,
     int SkippedVerifiedCount,
     int ReleasedBatchCount
+);
+
+public sealed record FileProgressEntry(
+    string Path,
+    int TotalUnique,
+    int Pending,
+    int Translated,
+    int Verified,
+    int Ignored,
+    int Leased,
+    int PendingChars,
+    double CompletionPercent
+);
+
+public sealed record ContextOccurrenceItem(
+    long OccurrenceId,
+    int LineNo,
+    string RelFile,
+    string FuncName,
+    string CommandKind,
+    IReadOnlyList<string> BranchPath,
+    string? CsvField,
+    string TextHash,
+    string Original,
+    string Translation,
+    TextStage Stage,
+    TranslationTier Tier
 );
 
 public static class AgentTranslationDefaults

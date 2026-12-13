@@ -17,6 +17,7 @@ When acting as a localization agent via the `eratrans` MCP server (configured in
    - CLI: `dotnet run --project src/EraTrans.Host -- init --game "<path-to-game>" --db eratrans.db`
 3. Inspect progress and existing glossary terms:
    - `eratrans_stats` (`dbPath`)
+   - `eratrans_progress_by_file` (`dbPath`, optional `tier` / `groupDepth` / `onlyPending`) to plan `filePrefix` sharding
    - `eratrans_glossary_list` (`dbPath`, `onlyTranslated: true`)
 
 ---
@@ -44,8 +45,9 @@ For each chunk:
 2. Translate every `[2A]` / `[B9]` short-ID item into natural target-language prose while honoring `[GLOSSARY]` hints and branch context (`IF`/`CASE`).
 3. Commit via `eratrans_commit_ir` with `batchId` and `translations` (which runs the unified `TranslationLinter.ValidateCommit` gate).
 4. If any item is rejected, inspect the returned `LinterRejections` and `StoreRejectionDetails` (`Id`, `Original`, `Reason`, `RelFile`, `FuncName`, `LineNo`, `Hint`), fix the rejected IDs, and re-commit with the same `batchId` (already-accepted items are skipped automatically).
-5. If a subagent aborts mid-batch (or after `allowPartial: true`), call `eratrans_release_batch` (`batchId`) to release the lease immediately for other agents.
-6. To inspect, fix, or re-queue committed entries, use `eratrans_query_texts`, `eratrans_update_text`, and `eratrans_reset_texts` (`Verified` entries are protected unless `includeVerified: true`).
+5. If a subagent aborts mid-batch (or after `allowPartial: true`), use `eratrans_list_batches` to inspect active leases and call `eratrans_release_batch` (`batchId`) to release the lease immediately for other agents.
+6. To inspect surrounding translated/pending lines in a file or function (e.g. `Chara*.csv` or `KOJO`), use `eratrans_inspect_context` (`relFile` or `funcName`, optional `aroundLine`).
+7. To fix or re-queue committed entries, use `eratrans_query_texts`, `eratrans_update_text`, and `eratrans_reset_texts` (`Verified` entries are protected unless `includeVerified: true`).
 
 ### Strict Rules (Never Violate)
 - **Preserve all placeholders verbatim**: `%...%` (e.g. `%CALLNAME:TARGET%`, `%TOSTR(LOCAL)%`), `{...}` (e.g. `{LOCAL}`, `{0}`), and `\@...\@` inline conditionals. Never translate variable names, alter delimiter counts, or invent new placeholders.
@@ -66,5 +68,6 @@ For each chunk:
    - `apply --verify` automatically runs baseline diffing against `<source-game>` and returns `newLevel2`, `newLevel3`, `newDiagnostics`, plus structured `SkippedItems` (with `Reason` and `Hint`) if any occurrence could not be patched.
    - You can also re-run standalone baseline diff verification anytime:
      CLI: `dotnet run --project src/EraTrans.Host -- verify --game "<output-dir>" --baseline "<source-game>"`
+   - Run a zero-config runtime smoke test after write-back via `eratrans_run_batch` (`{"gameDir": "<output-dir>", "smoke": true}` or omitting `cases`).
 3. **Overlay Pack Export (Optional)**:
    - MCP: `eratrans_export` (`outPath: "overlay.json"`).

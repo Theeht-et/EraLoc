@@ -105,6 +105,9 @@ public sealed class McpServer
                 "eratrans_glossary_list" => CallGlossaryList(args),
                 "eratrans_glossary_upsert" => CallGlossaryUpsert(args),
                 "eratrans_release_batch" => CallReleaseBatch(args),
+                "eratrans_list_batches" => CallListBatches(args),
+                "eratrans_progress_by_file" => CallProgressByFile(args),
+                "eratrans_inspect_context" => CallInspectContext(args),
                 "eratrans_query_texts" => CallQueryTexts(args),
                 "eratrans_update_text" => CallUpdateText(args),
                 "eratrans_reset_texts" => CallResetTexts(args),
@@ -166,10 +169,8 @@ public sealed class McpServer
     private object CallNextIr(JsonObject args)
     {
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
-        string? tierStr = args["tier"]?.GetValue<string>();
-        var tier = Enum.TryParse<TranslationTier>(tierStr, true, out var parsed)
-            ? parsed
-            : TranslationTier.L1_CoreSkeleton;
+        var tier = ParseOptionalTranslationTier(args["tier"]?.GetValue<string>(), "tier")
+            ?? TranslationTier.L1_CoreSkeleton;
         int maxChars = args["maxChars"]?.GetValue<int>() ?? AgentTranslationDefaults.DefaultMaxChunkChars;
         int maxEntries = args["maxEntries"]?.GetValue<int>() ?? AgentTranslationDefaults.DefaultMaxChunkEntries;
         bool csvFirst = args["csvFirst"]?.GetValue<bool>() ?? true;
@@ -302,6 +303,46 @@ public sealed class McpServer
         return new { ok = true, dbPath, batchId, released };
     }
 
+    private object CallListBatches(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string? status = args["status"]?.GetValue<string>() ?? "leased";
+        int limit = args["limit"]?.GetValue<int>() ?? 50;
+
+        using var store = new SqliteStore(dbPath);
+        var batches = store.ListIrBatches(status, limit);
+        return new { ok = true, dbPath, count = batches.Count, batches };
+    }
+
+    private object CallProgressByFile(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        TranslationTier? tier = ParseOptionalTranslationTier(args["tier"]?.GetValue<string>(), "tier");
+        string? filePrefix = args["filePrefix"]?.GetValue<string>();
+        int groupDepth = args["groupDepth"]?.GetValue<int>() ?? 0;
+        bool onlyPending = args["onlyPending"]?.GetValue<bool>() ?? false;
+        int limit = args["limit"]?.GetValue<int>() ?? 200;
+
+        using var store = new SqliteStore(dbPath);
+        var files = store.GetProgressByFile(tier, filePrefix, groupDepth, onlyPending, limit);
+        return new { ok = true, dbPath, count = files.Count, files };
+    }
+
+    private object CallInspectContext(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string? relFile = args["relFile"]?.GetValue<string>();
+        string? funcName = args["funcName"]?.GetValue<string>();
+        int? aroundLine = args["aroundLine"]?.GetValue<int>();
+        int window = args["window"]?.GetValue<int>() ?? 20;
+        int limit = args["limit"]?.GetValue<int>() ?? 80;
+        int offset = args["offset"]?.GetValue<int>() ?? 0;
+
+        using var store = new SqliteStore(dbPath);
+        var items = store.InspectContext(relFile, funcName, aroundLine, window, limit, offset);
+        return new { ok = true, dbPath, count = items.Count, items };
+    }
+
     private object CallQueryTexts(JsonObject args)
     {
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
@@ -348,6 +389,15 @@ public sealed class McpServer
         return new { ok = true, dbPath, report };
     }
 
+    private static TranslationTier? ParseOptionalTranslationTier(string? raw, string paramName)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (!Enum.TryParse<TranslationTier>(raw.Trim(), true, out var parsed) || !Enum.IsDefined(parsed))
+            throw new ArgumentException($"Invalid {paramName} '{raw}'. Allowed values: L0_DeadOrNoise, L1_CoreSkeleton, L2_ReachableGameplay, L3_BulkContentAndKojo.");
+        return parsed;
+    }
+
     private static TextStage? ParseOptionalTextStage(string? raw, string paramName)
     {
         if (string.IsNullOrWhiteSpace(raw))
@@ -368,10 +418,16 @@ public sealed class McpServer
             ? scopeArr.Select(n => n?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).ToList()
             : null;
 
-        if (args["cases"] is not JsonNode casesNode)
-            throw new ArgumentException("Missing required argument: cases");
+        bool smoke = args["smoke"]?.GetValue<bool>() ?? false;
+        List<BatchTestCase> cases = args["cases"] is JsonNode casesNode
+            ? (JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), AgentTranslationDefaults.JsonOpts) ?? [])
+            : [];
 
-        var cases = JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), AgentTranslationDefaults.JsonOpts) ?? [];
+        bool isSmoke = smoke || cases.Count == 0;
+        if (isSmoke)
+        {
+            cases = [new BatchTestCase("smoke_title", "SYSTEM_TITLE", Inputs: null, UseTitleFlow: true, AutoEnsureCharacter: true)];
+        }
 
         using var session = new HeadlessRuntimeSession();
         session.Initialize(gameDir);
@@ -382,7 +438,7 @@ public sealed class McpServer
             CheckUnresolvedPlaceholders: checkPlaceholders,
             CoverageScopeFunctions: scopeFunctions));
 
-        return new { ok = report.FailedCases == 0, report };
+        return new { ok = report.FailedCases == 0, smokeMode = isSmoke, report };
     }
 
     private static string MakeError(JsonNode? id, int code, string message) =>
@@ -584,6 +640,58 @@ public sealed class McpServer
         },
         new
         {
+            name = "eratrans_list_batches",
+            description = "List active or historical IR batch leases (batchId, tier, status, leasedUntil, itemCount, pendingItemCount, sampleRelFile).",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
+                    status = new { type = "string", description = "Optional status filter: leased (default), committed, released, all." },
+                    limit = new { type = "integer", description = "Max batches to return (default 50, max 200)." }
+                }
+            }
+        },
+        new
+        {
+            name = "eratrans_progress_by_file",
+            description = "Aggregate translation progress (totalUnique, pending, translated, verified, ignored, leased, pendingChars) by file or directory prefix for subagent sharding.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
+                    tier = new { type = "string", description = "Optional TranslationTier filter (L0_DeadOrNoise, L1_CoreSkeleton, L2_ReachableGameplay, L3_BulkContentAndKojo)." },
+                    filePrefix = new { type = "string", description = "Optional relative file prefix filter (e.g. ERB/KOJO/)." },
+                    groupDepth = new { type = "integer", description = "Directory grouping depth (0 = per file [default], 1 = top dir, 2 = e.g. ERB/KOJO)." },
+                    onlyPending = new { type = "boolean", description = "Only return files/directories that still have Pending entries (default false)." },
+                    limit = new { type = "integer", description = "Max rows to return (default 200, max 500)." }
+                }
+            }
+        },
+        new
+        {
+            name = "eratrans_inspect_context",
+            description = "Read-only context browser: inspect adjacent translated and pending lines in line-number order for a file or function (useful for checking character/CSV context and dialogue flow).",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
+                    relFile = new { type = "string", description = "Relative file filter (substring match, e.g. Chara001.csv or K1.ERB)." },
+                    funcName = new { type = "string", description = "Function name filter (exact case-insensitive match, e.g. SYSTEM_TITLE)." },
+                    aroundLine = new { type = "integer", description = "Optional center line number to inspect around." },
+                    window = new { type = "integer", description = "Line window +/- around aroundLine (default 20, max 100)." },
+                    limit = new { type = "integer", description = "Max occurrences to return (default 80, max 200)." },
+                    offset = new { type = "integer", description = "Pagination offset (default 0)." }
+                }
+            }
+        },
+        new
+        {
             name = "eratrans_query_texts",
             description = "Search or inspect extracted text entries and their current translation/stage by file, function, stage, keyword, or textHash.",
             inputSchema = new
@@ -641,17 +749,18 @@ public sealed class McpServer
         new
         {
             name = "eratrans_run_batch",
-            description = "Execute batch test cases in headless Emuera using snapshot/restore, variable overrides, forced_rand, runtime UI/placeholder assertions, and line coverage tracking.",
+            description = "Execute batch test cases (or preset smoke mode when cases are omitted or smoke=true) in headless Emuera using snapshot/restore, runtime UI/placeholder assertions, and line coverage tracking.",
             inputSchema = new
             {
                 type = "object",
                 properties = new
                 {
                     gameDir = new { type = "string", description = "Path to the ERA game root directory." },
+                    smoke = new { type = "boolean", description = "Run preset title-flow smoke test automatically (also used when cases is omitted or empty)." },
                     cases = new
                     {
                         type = "array",
-                        description = "Batch test cases [{caseId, funcName, varOverrides, forcedRand, inputs, useTitleFlow, autoEnsureCharacter}].",
+                        description = "Optional batch test cases [{caseId, funcName, varOverrides, forcedRand, inputs, useTitleFlow, autoEnsureCharacter}]. Omit for preset smoke mode.",
                         items = new
                         {
                             type = "object",
@@ -673,7 +782,7 @@ public sealed class McpServer
                     checkUnresolvedPlaceholders = new { type = "boolean", description = "Flag unresolved %...% placeholders in runtime output (default true)." },
                     coverageScopeFunctions = new { type = "array", items = new { type = "string" }, description = "Optional list of function names to scope the coverage denominator." }
                 },
-                required = new[] { "gameDir", "cases" }
+                required = new[] { "gameDir" }
             }
         }
     ];

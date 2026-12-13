@@ -322,7 +322,7 @@ public sealed class AstAndStoreTests
 
             // 3. tools/list
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
-            Assert.Equal(15, listResp["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(18, listResp["result"]!["tools"]!.AsArray().Count);
 
             // 4. eratrans_init
             string callInit = JsonSerializer.Serialize(new
@@ -1051,6 +1051,226 @@ public sealed class AstAndStoreTests
             {
                 if (Directory.Exists(siblingOut)) Directory.Delete(siblingOut, recursive: true);
             }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void McpServer_P1_StrictTierValidation_BatchListing_AndPartialCommitVisibility()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_mcp_p1_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB", "SYSTEM");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(erbDir);
+
+        File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL テスト一行目
+            PRINTL テスト二行目
+            """);
+
+        try
+        {
+            var server = new McpServer(dbPath);
+            server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 1, method = "tools/call",
+                @params = new { name = "eratrans_init", arguments = new { gameDir = root, dbPath } }
+            }));
+
+            // 1. Invalid tier must return isError=true instead of silently falling back to L1_CoreSkeleton
+            var rBadTier = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 2, method = "tools/call",
+                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L2" } }
+            }))!)!;
+            Assert.True(rBadTier["result"]!["isError"]!.GetValue<bool>());
+
+            // 2. Lease valid batch and verify stats + eratrans_list_batches show active lease
+            var rNext = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 3, method = "tools/call",
+                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+            }))!)!;
+            var nextPayload = JsonNode.Parse(rNext["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            string batchId = nextPayload["payload"]!["BatchId"]!.GetValue<string>();
+            string irPrompt = nextPayload["payload"]!["IrPrompt"]!.GetValue<string>();
+            string id1 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\]\s*テスト一行目").Groups[1].Value;
+            string id2 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\]\s*テスト二行目").Groups[1].Value;
+
+            var rStatsLeased = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 4, method = "tools/call",
+                @params = new { name = "eratrans_stats", arguments = new { dbPath } }
+            }))!)!;
+            var statsLeased = JsonNode.Parse(rStatsLeased["result"]!["content"]![0]!["text"]!.GetValue<string>())!["stats"]!;
+            Assert.Equal(1, statsLeased["ActiveLeasedBatches"]!.GetValue<int>());
+            Assert.Equal(2, statsLeased["LeasedUnique"]!.GetValue<int>());
+
+            var rListLeased = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 5, method = "tools/call",
+                @params = new { name = "eratrans_list_batches", arguments = new { dbPath, status = "leased" } }
+            }))!)!;
+            var listLeased = JsonNode.Parse(rListLeased["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.Equal(1, listLeased["count"]!.GetValue<int>());
+            Assert.Equal(batchId, listLeased["batches"]![0]!["BatchId"]!.GetValue<string>());
+            Assert.Equal(2, listLeased["batches"]![0]!["PendingItemCount"]!.GetValue<int>());
+
+            // 3. Partial commit returns batchStatus="leased" and remainingIds=[id2]
+            var rPartial = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 6, method = "tools/call",
+                @params = new
+                {
+                    name = "eratrans_commit_ir",
+                    arguments = new
+                    {
+                        dbPath,
+                        batchId,
+                        allowPartial = true,
+                        translations = new Dictionary<string, string> { [id1] = "测试第一行" }
+                    }
+                }
+            }))!)!;
+            var partialPayload = JsonNode.Parse(rPartial["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.True(partialPayload["ok"]!.GetValue<bool>());
+            Assert.Equal("leased", partialPayload["batchStatus"]!.GetValue<string>());
+            Assert.Equal(id2, partialPayload["remainingIds"]![0]!.GetValue<string>());
+
+            // 4. Completing remaining ID transitions batchStatus to "committed" and clears active leases
+            var rFull = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 7, method = "tools/call",
+                @params = new
+                {
+                    name = "eratrans_commit_ir",
+                    arguments = new
+                    {
+                        dbPath,
+                        batchId,
+                        translations = new Dictionary<string, string> { [id2] = "测试第二行" }
+                    }
+                }
+            }))!)!;
+            var fullPayload = JsonNode.Parse(rFull["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.True(fullPayload["ok"]!.GetValue<bool>());
+            Assert.Equal("committed", fullPayload["batchStatus"]!.GetValue<string>());
+            Assert.Empty(fullPayload["remainingIds"]!.AsArray());
+
+            var rStatsDone = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 8, method = "tools/call",
+                @params = new { name = "eratrans_stats", arguments = new { dbPath } }
+            }))!)!;
+            var statsDone = JsonNode.Parse(rStatsDone["result"]!["content"]![0]!["text"]!.GetValue<string>())!["stats"]!;
+            Assert.Equal(0, statsDone["ActiveLeasedBatches"]!.GetValue<int>());
+            Assert.Equal(0, statsDone["LeasedUnique"]!.GetValue<int>());
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void McpServer_P1_ProgressByFile_InspectContext_AndRunBatchSmokeMode()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_mcp_p1_extra_{Guid.NewGuid():N}");
+        string sysDir = Path.Combine(root, "ERB", "SYSTEM");
+        string kojoDir = Path.Combine(root, "ERB", "KOJO", "K1");
+        string csvDir = Path.Combine(root, "CSV");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(sysDir);
+        Directory.CreateDirectory(kojoDir);
+        Directory.CreateDirectory(csvDir);
+
+        File.WriteAllText(Path.Combine(csvDir, "GAMEBASE.CSV"), "コード,1\nバージョン,1000\nタイトル,SmokeTest\n");
+        File.WriteAllText(Path.Combine(sysDir, "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL タイトル一行目
+            PRINTL タイトル二行目
+            PRINTBUTTON "[0] 始める", 0
+            PRINTL
+            INPUT
+            QUIT
+            """);
+        File.WriteAllText(Path.Combine(kojoDir, "K1.ERB"), """
+            @KOJO_K1
+            PRINTL 口上テスト一
+            PRINTL 口上テスト二
+            """);
+
+        try
+        {
+            var server = new McpServer(dbPath);
+            server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 1, method = "tools/call",
+                @params = new { name = "eratrans_init", arguments = new { gameDir = root, dbPath } }
+            }));
+
+            // Commit one item in SYSTEM/MAIN.ERB so we have mixed Translated + Pending
+            var qRes = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 2, method = "tools/call",
+                @params = new { name = "eratrans_query_texts", arguments = new { dbPath, search = "タイトル一行目" } }
+            }))!)!;
+            string hash1 = JsonNode.Parse(qRes["result"]!["content"]![0]!["text"]!.GetValue<string>())!["items"]![0]!["TextHash"]!.GetValue<string>();
+            server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 3, method = "tools/call",
+                @params = new { name = "eratrans_update_text", arguments = new { dbPath, textHash = hash1, translation = "标题第一行" } }
+            }));
+
+            // 1. eratrans_progress_by_file per-file and grouped by depth=2
+            var rProgFile = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 4, method = "tools/call",
+                @params = new { name = "eratrans_progress_by_file", arguments = new { dbPath, onlyPending = true } }
+            }))!)!;
+            var progFilePayload = JsonNode.Parse(rProgFile["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.Equal(2, progFilePayload["count"]!.GetValue<int>());
+
+            var rProgDir = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 5, method = "tools/call",
+                @params = new { name = "eratrans_progress_by_file", arguments = new { dbPath, groupDepth = 2 } }
+            }))!)!;
+            var progDirPayload = JsonNode.Parse(rProgDir["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            var dirPaths = progDirPayload["files"]!.AsArray().Select(n => n!["Path"]!.GetValue<string>()).ToList();
+            Assert.Contains("ERB/KOJO", dirPaths);
+            Assert.Contains("ERB/SYSTEM", dirPaths);
+
+            // 2. eratrans_inspect_context returns sequential translated + pending items
+            var rCtx = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 6, method = "tools/call",
+                @params = new { name = "eratrans_inspect_context", arguments = new { dbPath, funcName = "SYSTEM_TITLE", aroundLine = 2, window = 2 } }
+            }))!)!;
+            var ctxPayload = JsonNode.Parse(rCtx["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            var ctxItems = ctxPayload["items"]!.AsArray();
+            Assert.True(ctxItems.Count >= 2);
+            Assert.Equal("タイトル一行目", ctxItems[0]!["Original"]!.GetValue<string>());
+            Assert.Equal("标题第一行", ctxItems[0]!["Translation"]!.GetValue<string>());
+            Assert.Equal("Translated", ctxItems[0]!["Stage"]!.GetValue<string>());
+            Assert.Equal("タイトル二行目", ctxItems[1]!["Original"]!.GetValue<string>());
+            Assert.Equal("Pending", ctxItems[1]!["Stage"]!.GetValue<string>());
+
+            // 3. eratrans_run_batch preset smoke mode (no cases required!)
+            var rSmoke = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 7, method = "tools/call",
+                @params = new { name = "eratrans_run_batch", arguments = new { gameDir = root } }
+            }))!)!;
+            var smokePayload = JsonNode.Parse(rSmoke["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.True(smokePayload["ok"]!.GetValue<bool>());
+            Assert.True(smokePayload["smokeMode"]!.GetValue<bool>());
+            Assert.Equal(1, smokePayload["report"]!["TotalCases"]!.GetValue<int>());
+            Assert.Equal(1, smokePayload["report"]!["PassedCases"]!.GetValue<int>());
         }
         finally
         {

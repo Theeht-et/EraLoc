@@ -62,7 +62,9 @@ public sealed record CommitIrReport(
     [property: JsonPropertyName("storeRejections")] IReadOnlyList<CommitRejection> StoreRejections,
     [property: JsonPropertyName("warningCount")] int WarningCount = 0,
     [property: JsonPropertyName("warnings")] IReadOnlyList<IrLinterIssue>? Warnings = null,
-    [property: JsonPropertyName("storeRejectionDetails")] IReadOnlyList<IrLinterIssue>? StoreRejectionDetails = null
+    [property: JsonPropertyName("storeRejectionDetails")] IReadOnlyList<IrLinterIssue>? StoreRejectionDetails = null,
+    [property: JsonPropertyName("batchStatus")] string? BatchStatus = null,
+    [property: JsonPropertyName("remainingIds")] IReadOnlyList<string>? RemainingIds = null
 );
 
 public sealed partial class PrunedIrProtocol
@@ -398,18 +400,22 @@ public sealed partial class PrunedIrProtocol
         }
 
         bool ok = linterIssues.Count == 0 && storeReport.RejectedCount == 0;
-        if (ok)
+        var doneHashes = store.GetTranslatedHashes(batch.Items.Values.Select(m => m.TextHash));
+        var remainingIds = batch.Items.Values
+            .Where(m => !doneHashes.Contains(m.TextHash))
+            .Select(m => m.ShortId)
+            .ToList();
+
+        string batchStatus;
+        if (ok && (remainingIds.Count == 0 || !allowPartial))
         {
-            var doneHashes = store.GetTranslatedHashes(batch.Items.Values.Select(m => m.TextHash));
-            bool allDone = batch.Items.Values.All(m => doneHashes.Contains(m.TextHash));
-            if (allDone || !allowPartial)
-                store.MarkBatchCommitted(batchId);
-            else
-                store.RefreshBatchLease(batchId);
+            store.MarkBatchCommitted(batchId);
+            batchStatus = "committed";
         }
         else
         {
             store.RefreshBatchLease(batchId);
+            batchStatus = "leased";
         }
 
         return new CommitIrReport(
@@ -422,7 +428,9 @@ public sealed partial class PrunedIrProtocol
             StoreRejections: storeReport.Rejections,
             WarningCount: warningIssues.Count,
             Warnings: warningIssues,
-            StoreRejectionDetails: storeRejectionDetails
+            StoreRejectionDetails: storeRejectionDetails,
+            BatchStatus: batchStatus,
+            RemainingIds: remainingIds
         );
     }
 
