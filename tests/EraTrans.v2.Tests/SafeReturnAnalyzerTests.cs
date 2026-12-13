@@ -82,7 +82,7 @@ public sealed class SafeReturnAnalyzerTests
                 root,
                 outDir,
                 store.GetWriteBackOccurrences(),
-                new WriteBackOptions(PreserveCsvIdentifiers: true, InjectDisplayNames: false));
+                new WriteBackOptions(PreserveCsvIdentifiers: true));
 
             Assert.Equal(0, wbReport.SkippedOccurrences);
 

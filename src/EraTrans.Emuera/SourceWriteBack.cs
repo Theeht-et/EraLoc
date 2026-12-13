@@ -6,7 +6,7 @@ namespace EraTrans.Emuera;
 /// <summary>
 /// 源码写回兼容模式：非破坏性地将原始游戏复制到独立输出目录，并依据 AST 精确行号与字符跨度
 /// 将已译词条写回 .erb/.csv 文件（UTF-8 with BOM），供原版 Emuera 或手机端模拟器直接运行。
-/// 默认保留 CSV 变量标识符表原名，并通过 DisplayNameTranslationInjector 在显示层安全注入术语翻译。
+/// 默认保留 CSV 变量标识符表原名（除 GameBase.csv 等纯展示元数据外）。
 /// </summary>
 public sealed class SourceWriteBack
 {
@@ -23,15 +23,13 @@ public sealed class SourceWriteBack
             gameDir,
             outDir,
             occurrences,
-            new WriteBackOptions(PreserveCsvIdentifiers: false, InjectDisplayNames: false),
-            glossaryEntries: null);
+            new WriteBackOptions(PreserveCsvIdentifiers: false));
 
     public WriteBackReport ApplyToDirectory(
         string gameDir,
         string outDir,
         IReadOnlyList<WriteBackOccurrence> occurrences,
-        WriteBackOptions options,
-        IReadOnlyList<GlossaryEntry>? glossaryEntries = null)
+        WriteBackOptions options)
     {
         if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir))
             throw new DirectoryNotFoundException($"Game directory not found: {gameDir}");
@@ -175,12 +173,6 @@ public sealed class SourceWriteBack
             }
         }
 
-        DisplayNameInjectionReport? injectionReport = null;
-        if (options.InjectDisplayNames && glossaryEntries is { Count: > 0 })
-        {
-            injectionReport = new DisplayNameTranslationInjector().ApplyToGameCopy(dstFull, glossaryEntries);
-        }
-
         return new WriteBackReport(
             OutDir: dstFull,
             CopiedFiles: copiedFiles,
@@ -188,7 +180,6 @@ public sealed class SourceWriteBack
             AppliedOccurrences: applied,
             SkippedOccurrences: skipped,
             Warnings: warnings,
-            DisplayNameInjection: injectionReport,
             SkippedItems: skippedItems
         );
     }

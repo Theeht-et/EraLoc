@@ -152,7 +152,6 @@ public sealed record WriteBackOccurrence(
 
 public sealed record WriteBackOptions(
     bool PreserveCsvIdentifiers = true,
-    bool InjectDisplayNames = true,
     bool CompensateAlignmentPadding = true
 );
 
@@ -174,15 +173,7 @@ public sealed record WriteBackReport(
     int AppliedOccurrences,
     int SkippedOccurrences,
     IReadOnlyList<string> Warnings,
-    DisplayNameInjectionReport? DisplayNameInjection = null,
     IReadOnlyList<WriteBackSkippedItem>? SkippedItems = null
-);
-
-public sealed record DisplayNameInjectionReport(
-    int MappedTermCount,
-    int ModifiedFileCount,
-    int WrappedTokenCount,
-    string? HelperFilePath
 );
 
 public sealed record EmueraDiagnosticItem(

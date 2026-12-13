@@ -322,7 +322,7 @@ public sealed class AstAndStoreTests
 
             // 3. tools/list
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
-            Assert.Equal(14, listResp["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(13, listResp["result"]!["tools"]!.AsArray().Count);
 
             // 4. eratrans_init
             string callInit = JsonSerializer.Serialize(new
@@ -622,38 +622,7 @@ public sealed class AstAndStoreTests
     }
 
     [Fact]
-    public void DisplayNameTranslationInjector_WrapsOnlySafeDisplayTokens()
-    {
-        string src = string.Join("\n",
-        [
-            "; %TALENTNAME:0% comment",
-            "PRINTFORML 素質: %TALENTNAME:0, 12, LEFT%",
-            "PRINTBUTTON @\"%ABLNAME:LOCAL%\", 10",
-            "PRINT そのまま%TALENTNAME:0%",
-            "LOCALS = %TALENTNAME:0%",
-            "IF TALENTNAME:0 == \"処女\"",
-            "SELECTCASE %EXPNAME:0%",
-            "PRINTFORML 複合: %TALENTNAME:0 + ABLNAME:0%"
-        ]);
-
-        string rewritten = DisplayNameTranslationInjector.RewriteContent(src, out int count);
-        Assert.Equal(2, count);
-        Assert.Contains("PRINTFORML 素質: %ERATRANS_TR_NAME(TALENTNAME:0), 12, LEFT%", rewritten);
-        Assert.Contains("PRINTBUTTON @\"%ERATRANS_TR_NAME(ABLNAME:LOCAL)%\", 10", rewritten);
-        Assert.Contains("PRINT そのまま%TALENTNAME:0%", rewritten);
-        Assert.Contains("LOCALS = %TALENTNAME:0%", rewritten);
-        Assert.Contains("IF TALENTNAME:0 == \"処女\"", rewritten);
-        Assert.Contains("SELECTCASE %EXPNAME:0%", rewritten);
-        Assert.Contains("PRINTFORML 複合: %TALENTNAME:0 + ABLNAME:0%", rewritten);
-
-        // Idempotent second pass
-        string again = DisplayNameTranslationInjector.RewriteContent(rewritten, out int count2);
-        Assert.Equal(0, count2);
-        Assert.Equal(rewritten, again);
-    }
-
-    [Fact]
-    public void SourceWriteBack_PreserveCsvAndInjectDisplayNames_PassesEmueraVerifier()
+    public void SourceWriteBack_PreserveCsv_PassesEmueraVerifier()
     {
         string root = Path.Combine(Path.GetTempPath(), $"eratrans_v2_safe_{Guid.NewGuid():N}");
         string outDir = Path.Combine(Path.GetTempPath(), $"eratrans_v2_safe_out_{Guid.NewGuid():N}");
@@ -695,18 +664,14 @@ public sealed class AstAndStoreTests
                 root,
                 outDir,
                 store.GetWriteBackOccurrences(),
-                new WriteBackOptions(PreserveCsvIdentifiers: true, InjectDisplayNames: true),
-                store.GetGlossaryEntries(onlyTranslated: true));
+                new WriteBackOptions(PreserveCsvIdentifiers: true));
 
             Assert.Equal(0, wbReport.SkippedOccurrences);
-            Assert.NotNull(wbReport.DisplayNameInjection);
-            Assert.Equal(1, wbReport.DisplayNameInjection!.WrappedTokenCount);
-            Assert.True(File.Exists(Path.Combine(outDir, "ERB", DisplayNameTranslationInjector.HelperFileName)));
 
             // Talent.csv remains Japanese so TALENT:処女 never breaks, while GameBase.csv is localized
             Assert.Contains("0,処女", File.ReadAllText(Path.Combine(outDir, "CSV", "Talent.csv")));
             Assert.Contains("タイトル,测试游戏", File.ReadAllText(Path.Combine(outDir, "CSV", "GameBase.csv")));
-            Assert.Contains("%ERATRANS_TR_NAME(TALENTNAME:0)%", File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB")));
+            Assert.Contains("标题：%TALENTNAME:0%", File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB")));
 
             var verifyReport = new EmueraVerifier().Verify(outDir);
             Assert.True(verifyReport.Success);

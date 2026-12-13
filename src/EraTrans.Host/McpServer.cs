@@ -121,7 +121,6 @@ public sealed class McpServer
                 "eratrans_lint" => CallLint(args),
                 "eratrans_glossary_list" => CallGlossaryList(args),
                 "eratrans_glossary_upsert" => CallGlossaryUpsert(args),
-                "eratrans_gen_vectors" => CallGenVectors(args),
                 "eratrans_run_batch" => CallRunBatch(args),
                 _ => throw new ArgumentException($"Unknown tool: {toolName}")
             };
@@ -262,20 +261,15 @@ public sealed class McpServer
             ?? throw new ArgumentException("Missing required argument: outDir");
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
         bool preserveCsvIds = args["preserveCsvIdentifiers"]?.GetValue<bool>() ?? true;
-        bool injectDisplayNames = args["injectDisplayNames"]?.GetValue<bool>() ?? true;
         bool verify = args["verify"]?.GetValue<bool>() ?? false;
 
         using var store = new SqliteStore(dbPath);
         var occurrences = store.GetWriteBackOccurrences();
-        var glossary = injectDisplayNames
-            ? store.GetGlossaryEntries(tableFilter: null, onlyTranslated: true, limit: 20000)
-            : null;
         var report = new SourceWriteBack().ApplyToDirectory(
             gameDir,
             outDir,
             occurrences,
-            new WriteBackOptions(preserveCsvIds, injectDisplayNames),
-            glossary);
+            new WriteBackOptions(preserveCsvIds));
         var lintReport = store.LintTranslations(maxIssues: 50);
         EmueraBaselineDiffReport? verifyDiff = verify ? new EmueraVerifier().VerifyWithBaseline(outDir, gameDir) : null;
         bool ok = lintReport.ErrorCount == 0 && (verifyDiff is null || (verifyDiff.NewLevel2 <= 0 && verifyDiff.NewLevel3 <= 0));
@@ -364,27 +358,10 @@ public sealed class McpServer
         return new { ok = true, dbPath, upserted };
     }
 
-    private object CallGenVectors(JsonObject args)
-    {
-        string gameDir = args["gameDir"]?.GetValue<string>()
-            ?? throw new ArgumentException("Missing required argument: gameDir");
-        var functions = args["functions"] is JsonArray fnArr
-            ? fnArr.Select(n => n?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).ToList()
-            : null;
-        int maxVectors = args["maxVectorsPerFunction"]?.GetValue<int>() ?? 64;
-        bool includeBranchless = args["includeBranchlessFunctions"]?.GetValue<bool>() ?? true;
-
-        var report = new ConditionStackVectorGenerator().Generate(
-            gameDir,
-            new VectorGenOptions(functions, maxVectors, includeBranchless));
-        return new { ok = true, report };
-    }
-
     private object CallRunBatch(JsonObject args)
     {
         string gameDir = args["gameDir"]?.GetValue<string>()
             ?? throw new ArgumentException("Missing required argument: gameDir");
-        bool autoGenerate = args["autoGenerate"]?.GetValue<bool>() ?? false;
         int maxLineWidthChars = args["maxLineWidthChars"]?.GetValue<int>() ?? 0;
         int maxLineWidthPx = args["maxLineWidthPx"]?.GetValue<int>() ?? 0;
         bool checkPlaceholders = args["checkUnresolvedPlaceholders"]?.GetValue<bool>() ?? true;
@@ -392,25 +369,10 @@ public sealed class McpServer
             ? scopeArr.Select(n => n?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).ToList()
             : null;
 
-        List<BatchTestCase> cases;
-        if (args["cases"] is JsonNode casesNode)
-        {
-            cases = JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), PrettyJson) ?? [];
-        }
-        else if (autoGenerate)
-        {
-            var functions = args["functions"] is JsonArray fnArr
-                ? fnArr.Select(n => n?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).ToList()
-                : null;
-            cases = new ConditionStackVectorGenerator()
-                .Generate(gameDir, new VectorGenOptions(functions))
-                .Vectors
-                .ToList();
-        }
-        else
-        {
-            throw new ArgumentException("Missing required argument: cases (or set autoGenerate: true)");
-        }
+        if (args["cases"] is not JsonNode casesNode)
+            throw new ArgumentException("Missing required argument: cases");
+
+        var cases = JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), PrettyJson) ?? [];
 
         using var session = new HeadlessRuntimeSession();
         session.Initialize(gameDir);
@@ -558,7 +520,7 @@ public sealed class McpServer
         new
         {
             name = "eratrans_apply",
-            description = "Compatibility mode: non-destructively copy gameDir to outDir, write translated ERB/GameBase entries back, preserve CSV identifiers, and inject _ERATRANS_TR_NAME display wrapper.",
+            description = "Compatibility mode: non-destructively copy gameDir to outDir, write translated ERB/GameBase entries back, and preserve CSV identifiers.",
             inputSchema = new
             {
                 type = "object",
@@ -568,7 +530,6 @@ public sealed class McpServer
                     outDir = new { type = "string", description = "Target output directory for the patched game copy." },
                     dbPath = new { type = "string", description = "Optional path to eratrans.db." },
                     preserveCsvIdentifiers = new { type = "boolean", description = "Preserve CSV identifier tables (default true)." },
-                    injectDisplayNames = new { type = "boolean", description = "Inject _ERATRANS_TR_NAME display wrapper (default true)." },
                     verify = new { type = "boolean", description = "Run headless EmueraVerifier after apply (default false)." }
                 },
                 required = new[] { "gameDir", "outDir" }
@@ -652,23 +613,6 @@ public sealed class McpServer
         },
         new
         {
-            name = "eratrans_gen_vectors",
-            description = "Traverse Emuera AST with a condition_stack (inheriting outer IF/SELECTCASE conditions and negating prior siblings) to auto-generate BatchTestCase vectors.",
-            inputSchema = new
-            {
-                type = "object",
-                properties = new
-                {
-                    gameDir = new { type = "string", description = "Path to the ERA game root directory." },
-                    functions = new { type = "array", items = new { type = "string" }, description = "Optional list of target @FUNC names to scan." },
-                    maxVectorsPerFunction = new { type = "integer", description = "Maximum vectors generated per function (default 64)." },
-                    includeBranchlessFunctions = new { type = "boolean", description = "Include a baseline vector for functions without IF/SELECTCASE branches (default true)." }
-                },
-                required = new[] { "gameDir" }
-            }
-        },
-        new
-        {
             name = "eratrans_run_batch",
             description = "Execute batch test cases in headless Emuera using snapshot/restore, variable overrides, forced_rand, runtime UI/placeholder assertions, and line coverage tracking.",
             inputSchema = new
@@ -680,7 +624,7 @@ public sealed class McpServer
                     cases = new
                     {
                         type = "array",
-                        description = "Batch test cases [{caseId, funcName, varOverrides, forcedRand, inputs, useTitleFlow, autoEnsureCharacter}]. Optional if autoGenerate is true.",
+                        description = "Batch test cases [{caseId, funcName, varOverrides, forcedRand, inputs, useTitleFlow, autoEnsureCharacter}].",
                         items = new
                         {
                             type = "object",
@@ -697,14 +641,12 @@ public sealed class McpServer
                             required = new[] { "funcName" }
                         }
                     },
-                    autoGenerate = new { type = "boolean", description = "If true and cases is omitted, auto-generate vectors via ConditionStackVectorGenerator." },
-                    functions = new { type = "array", items = new { type = "string" }, description = "Optional target functions when autoGenerate is true." },
                     maxLineWidthChars = new { type = "integer", description = "Maximum display width in East Asian half-width chars before flagging UI_OVERFLOW (0 disables)." },
                     maxLineWidthPx = new { type = "integer", description = "Maximum display width in pixels before flagging UI_OVERFLOW_PX (0 disables)." },
                     checkUnresolvedPlaceholders = new { type = "boolean", description = "Flag unresolved %...% placeholders in runtime output (default true)." },
                     coverageScopeFunctions = new { type = "array", items = new { type = "string" }, description = "Optional list of function names to scope the coverage denominator." }
                 },
-                required = new[] { "gameDir" }
+                required = new[] { "gameDir", "cases" }
             }
         }
     ];

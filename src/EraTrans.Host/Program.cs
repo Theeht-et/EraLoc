@@ -82,7 +82,6 @@ public static class Program
                     GetArg("--db") ?? "eratrans.db",
                     GetArg("--out"),
                     preserveCsvIdentifiers: !args.Contains("--raw-csv"),
-                    injectDisplayNames: !args.Contains("--no-display-inject"),
                     verify: args.Contains("--verify")),
                 "verify" => RunVerify(GetArg("--game"), GetArg("--baseline")),
                 "lint" => RunLint(GetArg("--db") ?? "eratrans.db", int.TryParse(GetArg("--max-printc-width"), out int lpw) ? lpw : TranslationLinter.DefaultMaxPrintCWidth, int.TryParse(GetArg("--limit"), out int llim) ? llim : 200),
@@ -97,12 +96,10 @@ public static class Program
                     GetArg("--original"),
                     GetArg("--translation"),
                     args.Contains("--verified")),
-                "gen-vectors" => RunGenVectors(GetArg("--game"), GetArg("--func")),
                 "run-batch" => RunBatchCli(
                     GetArg("--game"),
                     GetArg("--cases"),
-                    int.TryParse(GetArg("--max-width"), out int mw) ? mw : 0,
-                    args.Contains("--auto")),
+                    int.TryParse(GetArg("--max-width"), out int mw) ? mw : 0),
                 "mcp" => RunMcp(GetArg("--db") ?? "eratrans.db"),
                 _ => Fail($"Unknown command: {cmd}")
             };
@@ -267,7 +264,6 @@ public static class Program
         string dbPath,
         string? outDir,
         bool preserveCsvIdentifiers,
-        bool injectDisplayNames,
         bool verify)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
@@ -275,11 +271,8 @@ public static class Program
 
         using var store = new SqliteStore(dbPath);
         var occurrences = store.GetWriteBackOccurrences();
-        var glossary = injectDisplayNames
-            ? store.GetGlossaryEntries(tableFilter: null, onlyTranslated: true, limit: 20000)
-            : null;
-        var options = new WriteBackOptions(preserveCsvIdentifiers, injectDisplayNames);
-        var report = new SourceWriteBack().ApplyToDirectory(gameDir, outDir, occurrences, options, glossary);
+        var options = new WriteBackOptions(preserveCsvIdentifiers);
+        var report = new SourceWriteBack().ApplyToDirectory(gameDir, outDir, occurrences, options);
 
         var lintReport = store.LintTranslations(maxIssues: 50);
         EmueraBaselineDiffReport? verifyDiff = verify ? new EmueraVerifier().VerifyWithBaseline(outDir, gameDir) : null;
@@ -371,18 +364,7 @@ public static class Program
         return 0;
     }
 
-    private static int RunGenVectors(string? gameDir, string? funcArg)
-    {
-        if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
-        var funcs = string.IsNullOrWhiteSpace(funcArg)
-            ? null
-            : funcArg.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var report = new ConditionStackVectorGenerator().Generate(gameDir, new VectorGenOptions(funcs));
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, report }, JsonOpts));
-        return 0;
-    }
-
-    private static int RunBatchCli(string? gameDir, string? casesPath, int maxWidthChars, bool autoGen)
+    private static int RunBatchCli(string? gameDir, string? casesPath, int maxWidthChars)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         List<BatchTestCase> cases;
@@ -390,15 +372,11 @@ public static class Program
         {
             cases = JsonSerializer.Deserialize<List<BatchTestCase>>(File.ReadAllText(casesPath), JsonOpts) ?? [];
         }
-        else if (autoGen)
-        {
-            cases = new ConditionStackVectorGenerator().Generate(gameDir).Vectors.ToList();
-        }
         else
         {
             string stdin = Console.In.ReadToEnd();
             if (string.IsNullOrWhiteSpace(stdin))
-                return Fail("Missing --cases <file>, --auto, or stdin JSON");
+                return Fail("Missing --cases <file> or stdin JSON");
             cases = JsonSerializer.Deserialize<List<BatchTestCase>>(stdin, JsonOpts) ?? [];
         }
 
@@ -438,14 +416,13 @@ public static class Program
                         [--max-chars 4000] [--max-entries 40] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
-              apply     --game <dir> --db <path> --out <dir>  Write translations back (preserves CSV IDs + injects _ERATRANS_TR_NAME)
-                        [--raw-csv] [--no-display-inject] [--verify]
+              apply     --game <dir> --db <path> --out <dir>  Write translations back (preserves CSV IDs by default)
+                        [--raw-csv] [--verify]
               verify    --game <dir> [--baseline <origDir>]  Run headless EmueraAnalyzer verification
               lint      --db <path> [--max-printc-width 28] [--limit 200]  Run static format & width lint
               glossary-list --db <path> [--table T] [--translated-only]  List glossary terms
               glossary-set  --db <path> [--table T --original O --translation X]  Upsert glossary terms
-              gen-vectors --game <dir> [--func F1,F2]  Auto-generate condition_stack test vectors
-              run-batch   --game <dir> [--cases f.json | --auto] [--max-width N]  Run headless batch test
+              run-batch   --game <dir> [--cases f.json] [--max-width N]  Run headless batch test
               mcp       [--db <path>]                Run stdio MCP Server for AI Agents
             """);
     }
