@@ -156,6 +156,11 @@ public static class Program
                     GetArg("--search"),
                     int.TryParse(GetArg("--limit"), out int dlim) ? dlim : 100,
                     int.TryParse(GetArg("--offset"), out int doff) ? doff : 0),
+                "set-call-rules" => RunSetCallRulesCli(
+                    GetArg("--db") ?? "eraloc.db",
+                    GetArg("--rules") ?? GetArg("--in"),
+                    !args.Contains("--replace"),
+                    GetArg("--game")),
                 "mcp" => RunMcp(GetArg("--db") ?? "eraloc.db"),
                 _ => Fail($"Unknown command: {cmd}")
             };
@@ -502,6 +507,22 @@ public static class Program
         return 0;
     }
 
+    private static int RunSetCallRulesCli(string dbPath, string? rulesPath, bool merge, string? gameDir)
+    {
+        string rawJson;
+        if (!string.IsNullOrWhiteSpace(rulesPath))
+            rawJson = File.ReadAllText(rulesPath);
+        else if (Console.IsInputRedirected)
+            rawJson = Console.In.ReadToEnd();
+        else
+            return Fail("Missing --rules <rules.json> (or pipe JSON via stdin)");
+
+        var rules = JsonSerializer.Deserialize<List<CallRule>>(rawJson, AgentTranslationDefaults.JsonOpts) ?? [];
+        var result = HostWorkflows.SetCallRules(dbPath, rules, merge, gameDir);
+        Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
+        return 0;
+    }
+
     private static int RunMcp(string dbPath)
     {
         var server = new McpServer(dbPath);
@@ -546,6 +567,7 @@ public static class Program
               read-source --game <dir> --file <relFile> [--line N] [--context 15]  Read raw ERB/CSV source lines
               scan-unextracted --game <dir> [--db <path>] [--file-prefix P] [--category C]  Find unextracted Japanese ERB lines
               diagnostics --db <path> [--include-l0] [--search Q]  Inspect extraction diagnostics & ignored/L0 items
+              set-call-rules --db <path> --rules <f.json> [--replace] [--game <dir>]  Set Agent CALL allow/block rules
               mcp       [--db <path>]                Run stdio MCP Server for AI Agents
             """);
     }
