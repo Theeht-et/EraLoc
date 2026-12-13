@@ -668,4 +668,120 @@ public sealed partial class SqliteStore
         }
         return list;
     }
+
+    public ExtractionDiagnostics? GetExtractionDiagnostics()
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT value FROM meta WHERE key = 'extraction_diagnostics';";
+        var raw = cmd.ExecuteScalar() as string;
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        return JsonSerializer.Deserialize<ExtractionDiagnostics>(raw, AgentTranslationDefaults.JsonOpts);
+    }
+
+    public DiagnosticsReport GetDiagnosticsReport(
+        bool includeIgnored = true,
+        bool includeL0 = false,
+        string? search = null,
+        int limit = 100,
+        int offset = 0)
+    {
+        limit = Math.Clamp(limit, 1, 300);
+        offset = Math.Max(0, offset);
+
+        var diag = GetExtractionDiagnostics();
+
+        int ignoredTotal = 0;
+        int l0Total = 0;
+        using (var cntCmd = _conn.CreateCommand())
+        {
+            cntCmd.CommandText = """
+                SELECT
+                    COALESCE(SUM(CASE WHEN stage = -1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN tier = 0 THEN 1 ELSE 0 END), 0)
+                FROM texts;
+                """;
+            using var cr = cntCmd.ExecuteReader();
+            if (cr.Read())
+            {
+                ignoredTotal = cr.GetInt32(0);
+                l0Total = cr.GetInt32(1);
+            }
+        }
+
+        var items = new List<DiagnosticTextItem>();
+        if (includeIgnored || includeL0)
+        {
+            using var cmd = _conn.CreateCommand();
+            var filterParts = new List<string>();
+            if (includeIgnored) filterParts.Add("t.stage = -1");
+            if (includeL0) filterParts.Add("t.tier = 0");
+
+            var where = new List<string> { $"({string.Join(" OR ", filterParts)})" };
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                where.Add("t.original LIKE $search ESCAPE '\\'");
+                string escaped = search.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+                cmd.Parameters.AddWithValue("$search", $"%{escaped}%");
+            }
+
+            cmd.Parameters.AddWithValue("$limit", limit);
+            cmd.Parameters.AddWithValue("$offset", offset);
+
+            cmd.CommandText = $"""
+                SELECT t.text_hash, t.original, t.tier, t.stage,
+                       MIN(o.rel_file), MIN(o.func_name), MIN(o.line_no), MIN(o.command_kind)
+                FROM texts t
+                LEFT JOIN occurrences o ON o.text_hash = t.text_hash
+                WHERE {string.Join(" AND ", where)}
+                GROUP BY t.text_hash
+                ORDER BY t.stage ASC, t.tier ASC, MIN(o.rel_file), MIN(o.line_no)
+                LIMIT $limit OFFSET $offset;
+                """;
+
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                items.Add(new DiagnosticTextItem(
+                    TextHash: r.GetString(0),
+                    Original: r.GetString(1),
+                    Tier: (TranslationTier)r.GetInt32(2),
+                    Stage: (TextStage)r.GetInt32(3),
+                    RelFile: r.IsDBNull(4) ? "" : r.GetString(4),
+                    FuncName: r.IsDBNull(5) ? "" : r.GetString(5),
+                    LineNo: r.IsDBNull(6) ? 0 : r.GetInt32(6),
+                    CommandKind: r.IsDBNull(7) ? "" : r.GetString(7)));
+            }
+        }
+
+        return new DiagnosticsReport(
+            ExtractionDiagnostics: diag,
+            IgnoredTotalCount: ignoredTotal,
+            L0TotalCount: l0Total,
+            Items: items);
+    }
+
+    public HashSet<(string RelFile, int LineNo)> GetExtractedLineKeys()
+    {
+        var keys = new HashSet<(string RelFile, int LineNo)>(RelFileLineComparer.Instance);
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT DISTINCT rel_file, line_no FROM occurrences;";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            string rel = r.GetString(0).Replace('\\', '/').TrimStart('/');
+            int line = r.GetInt32(1);
+            keys.Add((rel, line));
+        }
+        return keys;
+    }
+
+    private sealed class RelFileLineComparer : IEqualityComparer<(string RelFile, int LineNo)>
+    {
+        public static readonly RelFileLineComparer Instance = new();
+        public bool Equals((string RelFile, int LineNo) x, (string RelFile, int LineNo) y) =>
+            x.LineNo == y.LineNo && string.Equals(x.RelFile, y.RelFile, StringComparison.OrdinalIgnoreCase);
+        public int GetHashCode((string RelFile, int LineNo) obj) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.RelFile), obj.LineNo);
+    }
 }
