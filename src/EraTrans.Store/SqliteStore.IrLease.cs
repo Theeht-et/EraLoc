@@ -97,7 +97,8 @@ public sealed partial class SqliteStore
             if (items.Count > 0 && totalChars + orig.Length > maxChars) break;
             firstFunc ??= funcName;
             firstFile ??= relFile;
-            firstBlock ??= reader.IsDBNull(7) ? null : reader.GetString(7);
+            string? blockLabel = reader.IsDBNull(7) ? null : reader.GetString(7);
+            firstBlock ??= blockLabel;
 
             var branch = JsonSerializer.Deserialize<string[]>(reader.GetString(4)) ?? [];
             string? csvField = reader.IsDBNull(5) ? null : reader.GetString(5);
@@ -109,7 +110,8 @@ public sealed partial class SqliteStore
                 CsvField: csvField,
                 CommandKind: commandKind,
                 RelFile: relFile,
-                FuncName: funcName
+                FuncName: funcName,
+                BlockLabel: blockLabel
             ));
             totalChars += orig.Length;
         }
