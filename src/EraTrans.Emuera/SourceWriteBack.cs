@@ -47,9 +47,30 @@ public sealed class SourceWriteBack
         int applied = 0;
         int skipped = 0;
 
-        var filteredOccurrences = options.PreserveCsvIdentifiers
-            ? occurrences.Where(o => !IsCsvIdentifierFile(o.RelFile))
-            : occurrences;
+        int preservedCsv = 0;
+        List<WriteBackOccurrence> activeOccurrences;
+        if (options.PreserveCsvIdentifiers)
+        {
+            activeOccurrences = new List<WriteBackOccurrence>(occurrences.Count);
+            foreach (var occ in occurrences)
+            {
+                if (IsCsvIdentifierFile(occ.RelFile))
+                    preservedCsv++;
+                else
+                    activeOccurrences.Add(occ);
+            }
+            if (preservedCsv > 0)
+            {
+                warnings.Add(
+                    $"Preserved {preservedCsv} core identifier CSV occurrences (ABL/TALENT/CSTR/etc.) in original Japanese to prevent script lookup breaks (set preserveCsvIdentifiers=false to override).");
+            }
+        }
+        else
+        {
+            activeOccurrences = occurrences as List<WriteBackOccurrence> ?? occurrences.ToList();
+        }
+
+        var filteredOccurrences = activeOccurrences;
 
         var byFile = filteredOccurrences
             .GroupBy(o => NormalizeRelPath(o.RelFile), StringComparer.OrdinalIgnoreCase);
@@ -176,7 +197,8 @@ public sealed class SourceWriteBack
             AppliedOccurrences: applied,
             SkippedOccurrences: skipped,
             Warnings: warnings,
-            SkippedItems: skippedItems
+            SkippedItems: skippedItems,
+            PreservedCsvOccurrences: preservedCsv
         );
     }
 
