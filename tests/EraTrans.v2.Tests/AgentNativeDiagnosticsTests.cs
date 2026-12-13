@@ -1,0 +1,374 @@
+using Xunit;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using EraTrans.Core.Models;
+using EraTrans.Emuera;
+using EraTrans.Host;
+using EraTrans.Host.Translation;
+using EraTrans.Store;
+using MinorShift.Emuera.Headless;
+
+namespace EraTrans.v2.Tests;
+
+public sealed class AgentNativeDiagnosticsTests
+{
+    [Fact]
+    public void SourceWriteBack_PreservesCstrCsv_AndReportsPreservedCountWithoutPaddingMutation()
+    {
+        string root = CreateTempDir("eraloc_wb_src_");
+        string outDir = CreateTempDir("eraloc_wb_out_");
+        string dbPath = Path.Combine(root, "eraloc.db");
+
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "CSV"));
+            Directory.CreateDirectory(Path.Combine(root, "ERB"));
+
+            File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "コード,1\nタイトル,テストゲーム\n");
+            File.WriteAllText(Path.Combine(root, "CSV", "CSTR.csv"), "50,現在位置\n");
+            File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                PRINTL 強化する    
+                PRINTFORML %CSTR:0:現在位置%
+                WAIT
+                QUIT
+                """);
+
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using var store = new SqliteStore(dbPath);
+            store.SaveExtraction(bundle);
+
+            var commits = new List<AgentCommitItem>();
+            foreach (var entry in bundle.Items.GroupBy(i => i.TextHash).Select(g => g.First()))
+            {
+                string tr = entry.Original switch
+                {
+                    "テストゲーム" => "测试游戏",
+                    "現在位置" => "当前位置",
+                    "強化する" => "强化",
+                    "%CSTR:0:現在位置%" => "%CSTR:0:現在位置%",
+                    _ => entry.Original
+                };
+                commits.Add(new AgentCommitItem(entry.TextHash, tr));
+            }
+
+            var commitReport = store.CommitTranslations(commits, strict: true);
+            Assert.Equal(0, commitReport.RejectedCount);
+
+            var defaultOpts = new WriteBackOptions();
+            Assert.True(defaultOpts.PreserveCsvIdentifiers);
+            Assert.False(defaultOpts.CompensateAlignmentPadding);
+
+            var wbReport = new SourceWriteBack().ApplyToDirectory(
+                root,
+                outDir,
+                store.GetWriteBackOccurrences(),
+                defaultOpts);
+
+            Assert.Equal(0, wbReport.SkippedOccurrences);
+            Assert.True(wbReport.PreservedCsvOccurrences >= 1);
+            Assert.Contains(wbReport.Warnings, w => w.Contains("Preserved", StringComparison.OrdinalIgnoreCase));
+
+            // CSTR.csv remains Japanese so CSTR:0:現在位置 still resolves cleanly
+            Assert.Contains("50,現在位置", File.ReadAllText(Path.Combine(outDir, "CSV", "CSTR.csv")));
+            // No silent trailing-space compensation added to "强化"
+            string mainErb = File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB"));
+            Assert.Contains("PRINTL 强化    ", mainErb);
+
+            var verifyReport = new EmueraVerifier().Verify(outDir);
+            Assert.True(verifyReport.Success);
+            Assert.Equal(0, verifyReport.Level2Count);
+        }
+        finally
+        {
+            CleanupDir(root);
+            CleanupDir(outDir);
+        }
+    }
+
+    [Fact]
+    public void PrunedIrProtocol_EmitsAccurateWidthCsvGlossaryDataAndBlockTags()
+    {
+        var chunk = new AgentWorkChunk(
+            ChunkId: "L1_test_chunk",
+            FuncName: "SYSTEM_TITLE",
+            RelFile: "ERB/MAIN.ERB",
+            Tier: TranslationTier.L1_CoreSkeleton,
+            BlockLabel: null,
+            EstimatedTokens: 200,
+            Items:
+            [
+                new AgentWorkItem("h1", "現在位置", [], "CSTR:50", "CSV", "CSV/CSTR.csv", "CSV"),
+                new AgentWorkItem("h2", "博麗霊夢", [], "CHARA:1:NAME", "CSV", "CSV/Chara001.csv", "CSV"),
+                new AgentWorkItem("h3", "%TRAINNAME:0%を実行", [], null, "PRINTFORML", "ERB/MAIN.ERB", "SYSTEM_TITLE"),
+                new AgentWorkItem("h4", "ページ {HELPPAGE / MAX + 1}", [], null, "PRINTFORML", "ERB/MAIN.ERB", "SYSTEM_TITLE"),
+                new AgentWorkItem("h5", "名前：%NAME, 12, LEFT%", [], null, "PRINTFORML", "ERB/MAIN.ERB", "SYSTEM_TITLE"),
+                new AgentWorkItem("h6", "コマンド", [], null, "PRINTC", "ERB/MAIN.ERB", "SYSTEM_TITLE"),
+                new AgentWorkItem("h7", "ランダム台詞", [], null, "DATAFORM", "ERB/MAIN.ERB", "SYSTEM_TITLE", "PRINTDATA")
+            ],
+            GlossaryHints: []);
+
+        var compiled = new PrunedIrProtocol().BuildIrFromChunk(chunk);
+        string ir = compiled.IrPrompt;
+
+        Assert.Contains("[CSTR:50][GLOSSARY_ONLY] 現在位置", ir);
+        Assert.Contains("[CHARA:1:NAME] 博麗霊夢", ir);
+        Assert.DoesNotContain("[CHARA:1:NAME][GLOSSARY_ONLY]", ir);
+        Assert.DoesNotContain("[WIDTH:0]", ir);
+        Assert.DoesNotContain("[WIDTH:1]", ir);
+        Assert.Contains("[WIDTH:12] 名前：%NAME, 12, LEFT%", ir);
+        Assert.Contains("[ALIGN_C:MAX28] コマンド", ir);
+        Assert.Contains("# PRINTDATA", ir);
+        Assert.Contains("[DATA] ランダム台詞", ir);
+    }
+
+    [Fact]
+    public void McpServer_DiagnosticTools_ReadSourceScanUnextractedDiagnosticsAndNextTierHint()
+    {
+        string root = CreateTempDir("eraloc_diag_src_");
+        string dbPath = Path.Combine(root, "eraloc.db");
+
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "CSV"));
+            Directory.CreateDirectory(Path.Combine(root, "ERB"));
+
+            File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "コード,1\nタイトル,テスト\n");
+            File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                ; 日本語コメント
+                PRINTL タイトル表示
+                CALL UNDEFINED_HELPER("引数テキスト")
+                RESULTS = 変数代入テキスト
+                SIF LOCALS == "無し"
+                    PRINTL 無し
+                WAIT
+                QUIT
+                """);
+
+            var server = new McpServer(dbPath);
+
+            // 1. init
+            var initResp = CallTool(server, 1, "eraloc_init", new { gameDir = root, dbPath });
+            Assert.True(initResp["ok"]!.GetValue<bool>());
+
+            // 2. next_ir on L3 (empty) should return nextAvailableTier & pendingByTier
+            var nextL3 = CallTool(server, 2, "eraloc_next_ir", new { dbPath, tier = "L3_BulkContentAndKojo", csvFirst = false });
+            Assert.True(nextL3["ok"]!.GetValue<bool>());
+            Assert.Null(nextL3["payload"]?.AsObject());
+            Assert.Equal("L1_CoreSkeleton", nextL3["nextAvailableTier"]!.GetValue<string>());
+            Assert.True(nextL3["pendingByTier"]!["L1_CoreSkeleton"]!.GetValue<int>() > 0);
+
+            // 3. eraloc_read_source around line 4
+            var readResp = CallTool(server, 3, "eraloc_read_source", new
+            {
+                gameDir = root,
+                relFile = "ERB/MAIN.ERB",
+                aroundLine = 4,
+                contextLines = 1
+            });
+            Assert.True(readResp["ok"]!.GetValue<bool>());
+            var lines = readResp["report"]!["Lines"]!.AsArray();
+            Assert.Equal(3, lines.Count);
+            Assert.Equal(3, lines[0]!["LineNo"]!.GetValue<int>());
+            Assert.Contains("CALL UNDEFINED_HELPER", lines[1]!["Text"]!.GetValue<string>());
+
+            // 4. eraloc_read_source rejects path traversal
+            string errJson = server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0",
+                id = 4,
+                method = "tools/call",
+                @params = new { name = "eraloc_read_source", arguments = new { gameDir = root, relFile = "../outside.erb" } }
+            }))!;
+            var errNode = JsonNode.Parse(errJson)!;
+            Assert.True(errNode["result"]!["isError"]!.GetValue<bool>());
+
+            // 5. eraloc_scan_unextracted detects CALL_ARG and VAR_ASSIGN while skipping pure comments & extracted lines
+            var scanResp = CallTool(server, 5, "eraloc_scan_unextracted", new { gameDir = root, dbPath });
+            Assert.True(scanResp["ok"]!.GetValue<bool>());
+            var scanReport = scanResp["report"]!;
+            Assert.Equal(1, scanReport["CommentOnlyJapaneseLines"]!.GetValue<int>());
+            Assert.True(scanReport["CategoryCounts"]!["CALL_ARG"]!.GetValue<int>() >= 1);
+            Assert.True(scanReport["CategoryCounts"]!["VAR_ASSIGN"]!.GetValue<int>() >= 1);
+            var scanItems = scanReport["Items"]!.AsArray();
+            Assert.DoesNotContain(scanItems, it => it!["Text"]!.GetValue<string>().Contains("タイトル表示"));
+
+            // 6. eraloc_diagnostics returns persisted extractionDiagnostics & Ignored items
+            var diagResp = CallTool(server, 6, "eraloc_diagnostics", new { dbPath, includeIgnored = true, includeL0 = true });
+            Assert.True(diagResp["ok"]!.GetValue<bool>());
+            var diagReport = diagResp["report"]!;
+            Assert.NotNull(diagReport["ExtractionDiagnostics"]);
+            Assert.True(diagReport["ExtractionDiagnostics"]!["LogicKeyLockedCount"]!.GetValue<int>() >= 1);
+            Assert.True(diagReport["IgnoredTotalCount"]!.GetValue<int>() >= 1);
+            var diagItems = diagReport["Items"]!.AsArray();
+            Assert.Contains(diagItems, it => it!["Original"]!.GetValue<string>() == "無し");
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    [Fact]
+    public void HeadlessBatchRunner_StripsHtmlTagsBeforeWidthCheck_AndIncludesOutputPreview()
+    {
+        string root = CreateTempDir("eraloc_batch_html_");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "CSV"));
+            Directory.CreateDirectory(Path.Combine(root, "ERB"));
+
+            File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "コード,1\nタイトル,Test\n");
+            File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                HTML_PRINT "<p align='center'><button value='0' pos='100'>[Start Game]</button></p>"
+                PRINTL テスト出力
+                QUIT
+                """);
+
+            using var session = new HeadlessRuntimeSession();
+            session.Initialize(root);
+            var report = session.RunBatch(new BatchRunRequest(
+                Cases: [new BatchTestCase("c1", "SYSTEM_TITLE")],
+                MaxLineWidthChars: 20,
+                IncludeOutputPreview: true));
+
+            Assert.Equal(1, report.PassedCases);
+            Assert.Equal(0, report.FailedCases);
+            Assert.NotNull(report.CaseOutputs);
+            Assert.Single(report.CaseOutputs!);
+            Assert.Equal(1, report.CaseOutputs![0].ResidualJapaneseCount);
+            Assert.Contains(report.CaseOutputs[0].OutputLines, l => l.Contains("テスト出力"));
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    [Fact]
+    public void McpServer_SetCallRules_AllowsSpecifiedArgsAndBlocksReviewedFunctions()
+    {
+        string root = CreateTempDir("eraloc_callrules_");
+        string dbPath = Path.Combine(root, "eraloc.db");
+
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "CSV"));
+            Directory.CreateDirectory(Path.Combine(root, "ERB"));
+
+            File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "コード,1\nタイトル,テスト\n");
+            File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                CALL ASK_MULTI("はい", "いいえ")
+                CALL COLOR_PRINT("左", "赤い文字", "0xFF0000", "青い文字", "0x0000FF")
+                CALL FUCK("対象", "内部処理文字列")
+                WAIT
+                QUIT
+
+                @ASK_MULTI(ARGS:0, ARGS:1)
+                #DIMS ARGS, 2
+                IF ARGS:0 != ""
+                    PRINTBUTTON ARGS:0, 0
+                ENDIF
+                IF ARGS:1 != ""
+                    PRINTBUTTON ARGS:1, 1
+                ENDIF
+                RETURN 0
+
+                @COLOR_PRINT(OPT = "", TXT0 = "", COL0 = "", TXT1 = "", COL1 = "")
+                #DIMS OPT
+                #DIMS TXT0
+                #DIMS COL0
+                #DIMS TXT1
+                #DIMS COL1
+                PRINTFORML %TXT0% %TXT1%
+                RETURN 0
+
+                @FUCK(TARGET_ARG, LOGIC_STR)
+                #DIMS TARGET_ARG
+                #DIMS LOGIC_STR
+                LOCALS = %LOGIC_STR%
+                RETURN 0
+                """);
+
+            var server = new McpServer(dbPath);
+
+            // Initial extraction: ASK_MULTI (IF check), COLOR_PRINT (unresolved/partial), FUCK (internal logic)
+            var init1 = CallTool(server, 1, "eraloc_init", new { gameDir = root, dbPath });
+            Assert.True(init1["ok"]!.GetValue<bool>());
+
+            var qBefore = CallTool(server, 2, "eraloc_query_texts", new { dbPath, search = "はい" });
+            Assert.Equal(0, qBefore["totalMatched"]!.GetValue<int>());
+
+            // Agent inspects definitions via eraloc_read_source and configures CALL rules
+            var setResp = CallTool(server, 3, "eraloc_set_call_rules", new
+            {
+                dbPath,
+                gameDir = root,
+                rules = new object[]
+                {
+                    new { funcName = "ASK_MULTI", mode = "Allow", note = "Menu button labels" },
+                    new { funcName = "COLOR_PRINT", mode = "Allow", argIndices = new[] { 1, 3 }, note = "Odd args are colored display text; arg 0 is alignment option" },
+                    new { funcName = "FUCK", mode = "Block", note = "Internal logic parameters" }
+                }
+            });
+
+            Assert.True(setResp["ok"]!.GetValue<bool>());
+            Assert.True(setResp["reextracted"]!.GetValue<bool>());
+            Assert.Equal(3, setResp["rules"]!.AsArray().Count);
+
+            // ASK_MULTI args extracted
+            var qAsk = CallTool(server, 4, "eraloc_query_texts", new { dbPath, search = "はい" });
+            Assert.Equal(1, qAsk["totalMatched"]!.GetValue<int>());
+
+            // COLOR_PRINT odd args extracted, arg 0 ("左") NOT extracted
+            var qColorText = CallTool(server, 5, "eraloc_query_texts", new { dbPath, search = "赤い文字" });
+            Assert.Equal(1, qColorText["totalMatched"]!.GetValue<int>());
+            var qColorOpt = CallTool(server, 6, "eraloc_query_texts", new { dbPath, search = "左" });
+            Assert.Equal(0, qColorOpt["totalMatched"]!.GetValue<int>());
+
+            // FUCK blocked and absent from TopUnresolvedCalls
+            var qFuck = CallTool(server, 7, "eraloc_query_texts", new { dbPath, search = "内部処理文字列" });
+            Assert.Equal(0, qFuck["totalMatched"]!.GetValue<int>());
+
+            var diagResp = CallTool(server, 8, "eraloc_diagnostics", new { dbPath, includeIgnored = false });
+            var diagReport = diagResp["report"]!;
+            Assert.Equal(3, diagReport["ActiveCallRules"]!.AsArray().Count);
+            var topUnresolved = diagReport["ExtractionDiagnostics"]!["TopUnresolvedCalls"]!.AsArray();
+            Assert.DoesNotContain(topUnresolved, u => string.Equals(u!["FuncName"]!.GetValue<string>(), "FUCK", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    private static JsonNode CallTool(McpServer server, int id, string name, object arguments)
+    {
+        string req = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id,
+            method = "tools/call",
+            @params = new { name, arguments }
+        });
+        var resp = JsonNode.Parse(server.ProcessLine(req)!)!;
+        Assert.False(resp["result"]!["isError"]!.GetValue<bool>());
+        return JsonNode.Parse(resp["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+    }
+
+    private static string CreateTempDir(string prefix)
+    {
+        string path = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void CleanupDir(string path)
+    {
+        if (Directory.Exists(path))
+            Directory.Delete(path, recursive: true);
+    }
+}

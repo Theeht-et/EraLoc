@@ -81,7 +81,7 @@ public sealed partial class AstExtractor
     [GeneratedRegex(@"^(PRINT(?:FORM|FORMW|FORML|FORMLC|PLAINFORM|PLAIN|SINGLEFORM|SINGLE|BUTTONLC|BUTTONC|BUTTON|W|L|C|S|V|D|K|DATA|DATAL)?|HTML_PRINT|DRAWLINEFORM|REUSELASTLINE|DATAFORM|DATA)\b(.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex PrintCmdRegex();
 
-    public ExtractionBundle ExtractFromGame(string gameDirectory)
+    public ExtractionBundle ExtractFromGame(string gameDirectory, IReadOnlyList<CallRule>? callRules = null)
     {
         if (!Directory.Exists(gameDirectory))
             throw new DirectoryNotFoundException($"Game directory not found: {gameDirectory}");
@@ -103,7 +103,7 @@ public sealed partial class AstExtractor
         bool astSucceeded = false;
         if (Directory.Exists(erbRoot) && Directory.Exists(csvRoot))
         {
-            astSucceeded = TryExtractWithEmueraAst(gameDirectory, erbRoot, csvIdentifierTables, outFuncs, outItems, out lastDiagnostics);
+            astSucceeded = TryExtractWithEmueraAst(gameDirectory, erbRoot, csvIdentifierTables, outFuncs, outItems, out lastDiagnostics, callRules);
         }
 
         if (!astSucceeded && Directory.Exists(erbRoot))
@@ -122,10 +122,35 @@ public sealed partial class AstExtractor
         IReadOnlyDictionary<string, HashSet<string>> csvIdentifierTables,
         List<ExtractedFunction> outFuncs,
         List<ExtractedItem> outItems,
-        out ExtractionDiagnostics? diagnostics)
+        out ExtractionDiagnostics? diagnostics,
+        IReadOnlyList<CallRule>? callRules = null)
     {
         bool inspected = false;
         ExtractionDiagnostics? localDiag = null;
+
+        var allowRules = new Dictionary<string, HashSet<int>?>(StringComparer.OrdinalIgnoreCase);
+        var blockRules = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (callRules != null)
+        {
+            foreach (var rule in callRules)
+            {
+                if (string.IsNullOrWhiteSpace(rule.FuncName))
+                    continue;
+                string name = rule.FuncName.Trim().TrimStart('@');
+                if (string.Equals(rule.Mode, "Block", StringComparison.OrdinalIgnoreCase))
+                {
+                    blockRules.Add(name);
+                    allowRules.Remove(name);
+                }
+                else if (string.Equals(rule.Mode, "Allow", StringComparison.OrdinalIgnoreCase))
+                {
+                    blockRules.Remove(name);
+                    allowRules[name] = rule.ArgIndices is { Count: > 0 }
+                        ? new HashSet<int>(rule.ArgIndices)
+                        : null;
+                }
+            }
+        }
         var lineCache = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
 
         string[] GetLines(string fullPath)
@@ -416,7 +441,34 @@ public sealed partial class AstExtractor
                             {
                                 if (!EraTextUtils.JapaneseCharRegex().IsMatch(a.Payload) || IsNoiseOrAsciiArt(a.Payload))
                                     continue;
-                                if (safeCallMap.TryGetValue(callee, out var safeIdx) && safeIdx.Contains(a.ArgIndex))
+
+                                bool isAgentBlocked = blockRules.Contains(callee);
+                                bool hasAgentAllow = allowRules.TryGetValue(callee, out var allowedIdx);
+                                bool isAgentAllowedArg = hasAgentAllow && (allowedIdx == null || allowedIdx.Contains(a.ArgIndex));
+
+                                if (isAgentBlocked)
+                                {
+                                    blockedCallArgCount++;
+                                }
+                                else if (isAgentAllowedArg)
+                                {
+                                    safeCallArgCount++;
+                                    AddErbItemIfTranslatable(
+                                        outItems,
+                                        a.Payload,
+                                        ftier,
+                                        rel,
+                                        fn,
+                                        instr.Position.Value.LineNo,
+                                        a.SpanStart,
+                                        a.SpanEnd,
+                                        "SAFE_CALL_ARG",
+                                        branchPath,
+                                        splitLarge ? currentBlock : null,
+                                        logicKeyStrings,
+                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                                }
+                                else if (safeCallMap.TryGetValue(callee, out var safeIdx) && safeIdx.Contains(a.ArgIndex))
                                 {
                                     if (SafeCallAnalyzer.IsProtectedCsvCallArgument(callee, a, argSpans, csvIdentifierTables, formalParamNames))
                                     {
@@ -440,6 +492,10 @@ public sealed partial class AstExtractor
                                         locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                                 }
                                 else if (unsafeCallMap.TryGetValue(callee, out var badIdx) && badIdx.Contains(a.ArgIndex))
+                                {
+                                    blockedCallArgCount++;
+                                }
+                                else if (hasAgentAllow)
                                 {
                                     blockedCallArgCount++;
                                 }

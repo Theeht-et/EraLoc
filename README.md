@@ -12,7 +12,7 @@
 - **专为 AI Agent 设计的 Pruned-IR 并发协议（`EraTrans.Host`）**
   - 采用极简 **Pruned-IR** 格式（2 位字母数字短编号、`[GLOSSARY]` 术语提示、`[CONCAT_GROUP]`、`IF/CASE` 分支上下文），大幅减少 Token 消耗。
   - 基于服务端 `ir_batches` 租约与 `filePrefix` 分片过滤，支持多子代理并发领批翻译不撞车。
-  - 配备上下文浏览（`inspect-context`）、文件进度统计（`progress-by-file`）、单条修正与回退（`query` / `update-text` / `reset-texts`）等自愈工具。
+  - 配备上下文浏览（`inspect-context`）、源码行读取（`read-source`）、未提取扫描（`scan-unextracted`）、提取诊断与误杀排查（`diagnostics`）、Agent 自定义 `CALL` 白/黑名单规则（`set-call-rules`）、文件进度统计（`progress-by-file`）、单条修正与回退（`query` / `update-text` / `reset-texts`）等 Agent 原生自愈工具。
 - **严格格式门禁与无头真机校验（`EraTrans.Core` + `EraTrans.Emuera`）**
   - 提交与静态检查统一走 `TranslationLinter`（校验 `%...%`、`{...}`、`\@...@\` 平衡、`HTML_PRINT` 属性、宽度对齐与 CSV 术语一致性）。
   - 支持源码安全回写（禁止覆盖原游戏目录）、基线差分验证（`verify`）以及无头 Emuera 冒烟与批量脚本覆盖率测试（`run-batch`）。

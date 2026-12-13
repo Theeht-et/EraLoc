@@ -334,9 +334,100 @@ public sealed partial class McpServer
                     maxLineWidthPx = new { type = "integer", description = "Maximum display width in pixels before flagging UI_OVERFLOW_PX (0 disables)." },
                     checkUnresolvedPlaceholders = new { type = "boolean", description = "Flag unresolved %...% placeholders in runtime output (default true)." },
                     coverageScopeFunctions = new { type = "array", items = new { type = "string" }, description = "Optional list of function names to scope the coverage denominator." },
-                    overlayPath = new { type = "string", description = "Optional path to overlay.json to verify non-destructive runtime translation overlay in headless Emuera." }
+                    overlayPath = new { type = "string", description = "Optional path to overlay.json to verify non-destructive runtime translation overlay in headless Emuera." },
+                    includeOutputPreview = new { type = "boolean", description = "Include up to 40 rendered output lines and residual Japanese line counts per case (default false)." }
                 },
                 required = new[] { "gameDir" }
+            }
+        },
+        new
+        {
+            name = "eraloc_read_source",
+            description = "Read raw .erb or .csv source lines (auto-detecting UTF-8/UTF-16/Shift-JIS) around a line number or line range to inspect errors (SPAN_MISMATCH, Verify Level 2/3) or function definitions.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    gameDir = new { type = "string", description = "Path to the ERA game root directory." },
+                    relFile = new { type = "string", description = "Relative path to the .erb or .csv file (e.g. ERB/MAIN.ERB or CSV/Talent.csv)." },
+                    aroundLine = new { type = "integer", description = "Optional 1-based center line number to read around." },
+                    contextLines = new { type = "integer", description = "Lines before/after aroundLine (default 15, max 100)." },
+                    startLine = new { type = "integer", description = "Optional 1-based start line." },
+                    endLine = new { type = "integer", description = "Optional 1-based end line." },
+                    maxLines = new { type = "integer", description = "Maximum lines to return (default 120, max 300)." }
+                },
+                required = new[] { "gameDir", "relFile" }
+            }
+        },
+        new
+        {
+            name = "eraloc_scan_unextracted",
+            description = "Scan .erb files for non-comment Japanese lines not extracted into eraloc.db (e.g. CALL arguments, RESULTS/LOCALS/CSTR assignments, multiline { ... } blocks, concatenated PRINTBUTTON) so the Agent can decide what to patch or ignore.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    gameDir = new { type = "string", description = "Path to the ERA game root directory." },
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db for cross-referencing extracted lines." },
+                    filePrefix = new { type = "string", description = "Optional relative file prefix filter (e.g. ERB/KOJO/)." },
+                    category = new { type = "string", description = "Optional category filter: CALL_ARG, VAR_ASSIGN, MULTILINE_EXPR, PRINTBUTTON_EXPR, CASE_OR_COND, OTHER." },
+                    limit = new { type = "integer", description = "Max items to return (default 100, max 500)." },
+                    offset = new { type = "integer", description = "Pagination offset (default 0)." }
+                },
+                required = new[] { "gameDir" }
+            }
+        },
+        new
+        {
+            name = "eraloc_diagnostics",
+            description = "Inspect persisted extraction diagnostics (TopUnresolvedCalls, SafeCall/SafeReturn stats, LogicKeyLocked samples) and browse Ignored or L0_DeadOrNoise texts so the Agent can rescue false positives via eraloc_update_text.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
+                    includeIgnored = new { type = "boolean", description = "Include stage=Ignored entries (default true)." },
+                    includeL0 = new { type = "boolean", description = "Also include tier=L0_DeadOrNoise entries (default false)." },
+                    search = new { type = "string", description = "Optional substring filter on original text." },
+                    limit = new { type = "integer", description = "Max items to return (default 100, max 300)." },
+                    offset = new { type = "integer", description = "Pagination offset (default 0)." }
+                }
+            }
+        },
+        new
+        {
+            name = "eraloc_set_call_rules",
+            description = "Configure persistent Agent-reviewed CALL function allowlist/blocklist rules (after inspecting TopUnresolvedCalls with eraloc_read_source) and optionally re-extract immediately when gameDir is provided.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
+                    rules = new
+                    {
+                        type = "array",
+                        description = "List of CALL function rules [{funcName, mode ('Allow'|'Block'|'Remove'), argIndices (optional 0-based int[] for Allow), note}].",
+                        items = new
+                        {
+                            type = "object",
+                            properties = new
+                            {
+                                funcName = new { type = "string" },
+                                mode = new { type = "string", description = "Allow (extract specified argIndices or all args), Block (never extract and hide from TopUnresolvedCalls), or Remove (delete rule)." },
+                                argIndices = new { type = "array", items = new { type = "integer" }, description = "Optional 0-based argument indices to extract when mode='Allow' (omit to allow all string args)." },
+                                note = new { type = "string" }
+                            },
+                            required = new[] { "funcName", "mode" }
+                        }
+                    },
+                    merge = new { type = "boolean", description = "Merge/upsert into existing rules (default true) or replace all rules (false)." },
+                    gameDir = new { type = "string", description = "Optional game directory path; when provided, immediately re-runs extraction with the updated rules." }
+                },
+                required = new[] { "rules" }
             }
         }
     ];

@@ -46,12 +46,7 @@ internal static partial class EraSafetyRules
     /// <summary>
     /// 系统变量核心 CSV 表名（精细保护规则仅针对这些会作为变量下标的表，排除 CHARA / STR / _RENAME / GAMEBASE）。
     /// </summary>
-    internal static readonly HashSet<string> CoreIdentifierCsvTables = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "ABL", "TALENT", "MARK", "EXP", "PALAM", "BASE", "MAXBASE",
-        "JUEL", "SOURCE", "EQUIP", "TEQUIP", "STAIN", "ITEM",
-        "FLAG", "CFLAG", "TFLAG", "TCVAR", "EX", "RELATION"
-    };
+    internal static IReadOnlySet<string> CoreIdentifierCsvTables => EraTrans.Core.Text.EraTextUtils.CoreIdentifierCsvTables;
 
     internal static bool ContainsIdentifier(string expr, string ident)
     {

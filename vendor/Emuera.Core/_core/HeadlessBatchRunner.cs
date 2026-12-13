@@ -30,7 +30,8 @@ public sealed record BatchRunRequest(
     int MaxLineWidthChars = 0,
     int MaxLineWidthPx = 0,
     bool CheckUnresolvedPlaceholders = true,
-    IReadOnlyList<string>? CoverageScopeFunctions = null
+    IReadOnlyList<string>? CoverageScopeFunctions = null,
+    bool IncludeOutputPreview = false
 );
 
 public sealed record BatchIssue(
@@ -57,13 +58,22 @@ public sealed record BatchCoverageReport(
     IReadOnlyList<FileUncoveredLines> UncoveredByFile
 );
 
+public sealed record BatchCaseOutput(
+    string CaseId,
+    string FuncName,
+    IReadOnlyList<string> OutputLines,
+    int TotalOutputLines,
+    int ResidualJapaneseCount
+);
+
 public sealed record BatchRunReport(
     int TotalCases,
     int PassedCases,
     int FailedCases,
     double ElapsedMs,
     IReadOnlyList<BatchCaseFailure> Failures,
-    BatchCoverageReport Coverage
+    BatchCoverageReport Coverage,
+    IReadOnlyList<BatchCaseOutput>? CaseOutputs = null
 );
 
 public sealed partial class HeadlessRuntimeSession
@@ -71,6 +81,9 @@ public sealed partial class HeadlessRuntimeSession
     private static readonly Regex UnresolvedPercentPlaceholderRegex = new(
         @"%(?=[^%\r\n]*?(?:[:+\-*/()]|CALLNAME|NAME|MASTER|TARGET|PLAYER|ASSI|DAY|TIME|MONEY|FLAG|CFLAG|TALENT|ABL|EXP|MARK|JUEL|BASE|MAXBASE|STR|SAVESTR|RESULTS|RESULT|TSTR|ARGS|LOCAL|LOCALS|^[A-Za-z_][A-Za-z0-9_:]*$))[^%\r\n]{1,64}%",
         RegexOptions.Compiled);
+
+    private static readonly Regex HtmlTagStripRegex = new(@"<[^>]+>", RegexOptions.Compiled);
+    private static readonly Regex JapaneseCharRegex = new(@"[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]", RegexOptions.Compiled);
 
     private readonly HashSet<(string File, int Line)> _coveredLines = [];
     private bool _coverageEnabled;
@@ -218,6 +231,7 @@ public sealed partial class HeadlessRuntimeSession
             EnableCoverageTracking(true);
 
             var failures = new List<BatchCaseFailure>();
+            var caseOutputs = request.IncludeOutputPreview ? new List<BatchCaseOutput>() : null;
             int passed = 0;
 
             try
@@ -293,9 +307,13 @@ public sealed partial class HeadlessRuntimeSession
                                     line));
                             }
 
+                            string displayText = (request.MaxLineWidthChars > 0 || request.MaxLineWidthPx > 0)
+                                ? StripHtmlForDisplayMeasure(line)
+                                : line;
+
                             if (request.MaxLineWidthChars > 0)
                             {
-                                int charWidth = MeasureDisplayChars(line);
+                                int charWidth = MeasureDisplayChars(displayText);
                                 if (charWidth > request.MaxLineWidthChars)
                                 {
                                     issues.Add(new BatchIssue(
@@ -307,7 +325,7 @@ public sealed partial class HeadlessRuntimeSession
 
                             if (request.MaxLineWidthPx > 0)
                             {
-                                int pxWidth = MeasureDisplayWidth(line);
+                                int pxWidth = MeasureDisplayWidth(displayText);
                                 if (pxWidth > request.MaxLineWidthPx)
                                 {
                                     issues.Add(new BatchIssue(
@@ -316,6 +334,16 @@ public sealed partial class HeadlessRuntimeSession
                                         line));
                                 }
                             }
+                        }
+                        if (caseOutputs != null)
+                        {
+                            int residualJp = step.OutputLines.Count(l => JapaneseCharRegex.IsMatch(StripHtmlForDisplayMeasure(l)));
+                            caseOutputs.Add(new BatchCaseOutput(
+                                CaseId: caseId,
+                                FuncName: tc.FuncName,
+                                OutputLines: step.OutputLines.Take(40).ToList(),
+                                TotalOutputLines: step.OutputLines.Count,
+                                ResidualJapaneseCount: residualJp));
                         }
                     }
                     catch (Exception ex)
@@ -348,7 +376,8 @@ public sealed partial class HeadlessRuntimeSession
                 FailedCases: failures.Count,
                 ElapsedMs: Math.Round(sw.Elapsed.TotalMilliseconds, 2),
                 Failures: failures,
-                Coverage: coverage
+                Coverage: coverage,
+                CaseOutputs: caseOutputs
             );
         }
     }
@@ -451,6 +480,25 @@ public sealed partial class HeadlessRuntimeSession
             || head.Equals("ARGS", StringComparison.OrdinalIgnoreCase)
             || head.Equals("LOCAL", StringComparison.OrdinalIgnoreCase)
             || head.Equals("LOCALS", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string StripHtmlForDisplayMeasure(string text)
+    {
+        if (string.IsNullOrEmpty(text) || !text.Contains('<') || !text.Contains('>'))
+            return text;
+
+        string stripped = HtmlTagStripRegex.Replace(text, string.Empty);
+        if (stripped.Contains('&'))
+        {
+            stripped = stripped
+                .Replace("&lt;", "<", StringComparison.OrdinalIgnoreCase)
+                .Replace("&gt;", ">", StringComparison.OrdinalIgnoreCase)
+                .Replace("&amp;", "&", StringComparison.OrdinalIgnoreCase)
+                .Replace("&quot;", "\"", StringComparison.OrdinalIgnoreCase)
+                .Replace("&#39;", "'", StringComparison.OrdinalIgnoreCase)
+                .Replace("&nbsp;", " ", StringComparison.OrdinalIgnoreCase);
+        }
+        return stripped;
     }
 
     private static int MeasureDisplayChars(string text)

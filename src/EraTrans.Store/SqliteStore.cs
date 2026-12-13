@@ -92,6 +92,11 @@ public sealed partial class SqliteStore : IDisposable
 
             CREATE INDEX IF NOT EXISTS idx_ir_batches_status ON ir_batches(status, leased_until);
             CREATE INDEX IF NOT EXISTS idx_ir_batch_items_hash ON ir_batch_items(text_hash);
+
+            CREATE TABLE IF NOT EXISTS meta (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """;
         cmd.ExecuteNonQuery();
     }

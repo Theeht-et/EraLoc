@@ -27,6 +27,13 @@ public sealed record ExtractedItem(
 
 public sealed record UnresolvedCallStat(string FuncName, int Count);
 
+public sealed record CallRule(
+    string FuncName,
+    string Mode = "Allow",
+    IReadOnlyList<int>? ArgIndices = null,
+    string? Note = null
+);
+
 public sealed record ExtractionDiagnostics(
     int SafeCallFuncCount,
     int SafeCallArgCount,

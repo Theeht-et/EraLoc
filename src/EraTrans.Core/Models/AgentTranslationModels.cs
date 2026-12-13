@@ -51,7 +51,8 @@ public sealed record AgentWorkItem(
     string? CsvField,
     string CommandKind,
     string? RelFile = null,
-    string? FuncName = null
+    string? FuncName = null,
+    string? BlockLabel = null
 );
 
 public sealed record GlossaryHint(
@@ -130,7 +131,7 @@ public sealed record WriteBackOccurrence(
 
 public sealed record WriteBackOptions(
     bool PreserveCsvIdentifiers = true,
-    bool CompensateAlignmentPadding = true
+    bool CompensateAlignmentPadding = false
 );
 
 public sealed record WriteBackSkippedItem(
@@ -151,7 +152,8 @@ public sealed record WriteBackReport(
     int AppliedOccurrences,
     int SkippedOccurrences,
     IReadOnlyList<string> Warnings,
-    IReadOnlyList<WriteBackSkippedItem>? SkippedItems = null
+    IReadOnlyList<WriteBackSkippedItem>? SkippedItems = null,
+    int PreservedCsvOccurrences = 0
 );
 
 public sealed record EmueraDiagnosticItem(
@@ -286,3 +288,50 @@ public static class AgentTranslationDefaults
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 }
+
+public sealed record SourceLineEntry(
+    int LineNo,
+    string Text
+);
+
+public sealed record SourceReadReport(
+    string RelFile,
+    int TotalLines,
+    int StartLine,
+    int EndLine,
+    IReadOnlyList<SourceLineEntry> Lines
+);
+
+public sealed record UnextractedLineItem(
+    string RelFile,
+    int LineNo,
+    string Category,
+    string Text
+);
+
+public sealed record UnextractedScanReport(
+    int ScannedFiles,
+    int TotalUnextractedLines,
+    int CommentOnlyJapaneseLines,
+    IReadOnlyDictionary<string, int> CategoryCounts,
+    IReadOnlyList<UnextractedLineItem> Items
+);
+
+public sealed record DiagnosticTextItem(
+    string TextHash,
+    string Original,
+    TranslationTier Tier,
+    TextStage Stage,
+    string RelFile,
+    string FuncName,
+    int LineNo,
+    string CommandKind
+);
+
+public sealed record DiagnosticsReport(
+    ExtractionDiagnostics? ExtractionDiagnostics,
+    int IgnoredTotalCount,
+    int L0TotalCount,
+    IReadOnlyList<DiagnosticTextItem> Items,
+    IReadOnlyList<CallRule>? ActiveCallRules = null
+);
