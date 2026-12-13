@@ -322,7 +322,7 @@ public sealed class AstAndStoreTests
 
             // 3. tools/list
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
-            Assert.Equal(11, listResp["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(14, listResp["result"]!["tools"]!.AsArray().Count);
 
             // 4. eratrans_init
             string callInit = JsonSerializer.Serialize(new
@@ -359,10 +359,14 @@ public sealed class AstAndStoreTests
             });
             var rNext = JsonNode.Parse(server.ProcessLine(callNext)!)!;
             var nextPayload = JsonNode.Parse(rNext["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
-            var idMap = nextPayload["payload"]!["IdMap"]!.AsObject();
-            string csvId = idMap.First(kv => kv.Value!["Original"]!.GetValue<string>() == "体力").Key;
+            Assert.Null(nextPayload["payload"]!["IdMap"]);
+            string batchId = nextPayload["payload"]!["BatchId"]!.GetValue<string>();
+            string irPrompt = nextPayload["payload"]!["IrPrompt"]!.GetValue<string>();
+            var idMatch = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\]\s*体力");
+            Assert.True(idMatch.Success, $"Could not find short ID for 体力 in IrPrompt: {irPrompt}");
+            string csvId = idMatch.Groups[1].Value;
 
-            // 7. eratrans_commit_ir
+            // 7. eratrans_commit_ir (no idMap needed!)
             string callCommit = JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0",
@@ -374,8 +378,8 @@ public sealed class AstAndStoreTests
                     arguments = new
                     {
                         dbPath,
-                        translations = new Dictionary<string, string> { [csvId] = "体力值" },
-                        idMap
+                        batchId,
+                        translations = new Dictionary<string, string> { [csvId] = "体力值" }
                     }
                 }
             });
@@ -875,4 +879,138 @@ public sealed class AstAndStoreTests
         }
     }
 
+
+    [Fact]
+    public void McpServer_QueryUpdateAndResetTexts_SupportsSelfHealingAndVerifiedProtection()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_mcp_heal_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB", "SYSTEM");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(erbDir);
+
+        File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL 最初のテスト
+            PRINTL 二番目のテスト
+            """);
+
+        try
+        {
+            var server = new McpServer(dbPath);
+
+            // Init
+            server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 1, method = "tools/call",
+                @params = new { name = "eratrans_init", arguments = new { gameDir = root, dbPath } }
+            }));
+
+            // Lease & commit both
+            var rNext = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 2, method = "tools/call",
+                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+            }))!)!;
+            var nextPayload = JsonNode.Parse(rNext["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            string batchId = nextPayload["payload"]!["BatchId"]!.GetValue<string>();
+            string irPrompt = nextPayload["payload"]!["IrPrompt"]!.GetValue<string>();
+
+            var id1 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\]\s*最初のテスト").Groups[1].Value;
+            var id2 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\]\s*二番目のテスト").Groups[1].Value;
+
+            server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 3, method = "tools/call",
+                @params = new
+                {
+                    name = "eratrans_commit_ir",
+                    arguments = new
+                    {
+                        dbPath,
+                        batchId,
+                        translations = new Dictionary<string, string> { [id1] = "第一个测试", [id2] = "第二个测试" }
+                    }
+                }
+            }));
+
+            // Query by search
+            var rQuery = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 4, method = "tools/call",
+                @params = new { name = "eratrans_query_texts", arguments = new { dbPath, search = "第一个" } }
+            }))!)!;
+            var queryPayload = JsonNode.Parse(rQuery["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.Equal(1, queryPayload["totalMatched"]!.GetValue<int>());
+            string hash1 = queryPayload["items"]![0]!["TextHash"]!.GetValue<string>();
+
+            // Update & lock first entry as Verified
+            var rUpd = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 5, method = "tools/call",
+                @params = new
+                {
+                    name = "eratrans_update_text",
+                    arguments = new { dbPath, textHash = hash1, translation = "精校第一条", stage = "Verified" }
+                }
+            }))!)!;
+            var updPayload = JsonNode.Parse(rUpd["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.True(updPayload["ok"]!.GetValue<bool>());
+
+            // Reset by relFile (Verified should be skipped!)
+            var rReset = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 6, method = "tools/call",
+                @params = new { name = "eratrans_reset_texts", arguments = new { dbPath, relFile = "MAIN.ERB" } }
+            }))!)!;
+            var resetPayload = JsonNode.Parse(rReset["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.Equal(1, resetPayload["report"]!["ResetCount"]!.GetValue<int>());
+            Assert.Equal(1, resetPayload["report"]!["SkippedVerifiedCount"]!.GetValue<int>());
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ApplyWorkflow_ProtectsSourceDirectoryFromOverwriteUnlessExplicit()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_apply_guard_{Guid.NewGuid():N}");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(Path.Combine(root, "ERB"));
+        File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), "@SYSTEM_TITLE\nPRINTL テスト\n");
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using (var store = new SqliteStore(dbPath))
+            {
+                store.SaveExtraction(bundle);
+            }
+
+            // 1. Same directory without allowOverwrite must fail
+            Assert.Throws<InvalidOperationException>(() =>
+                EraTrans.Host.Translation.ApplyWorkflow.Execute(root, root, dbPath));
+
+            // 2. Subdirectory inside gameDir must fail
+            Assert.Throws<InvalidOperationException>(() =>
+                EraTrans.Host.Translation.ApplyWorkflow.Execute(root, Path.Combine(root, "out"), dbPath));
+
+            // 3. Separate sibling directory succeeds
+            string siblingOut = root + "_out";
+            try
+            {
+                var res = EraTrans.Host.Translation.ApplyWorkflow.Execute(root, siblingOut, dbPath);
+                Assert.True(res.Ok);
+            }
+            finally
+            {
+                if (Directory.Exists(siblingOut)) Directory.Delete(siblingOut, recursive: true);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }
