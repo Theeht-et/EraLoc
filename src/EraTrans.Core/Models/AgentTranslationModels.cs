@@ -332,5 +332,6 @@ public sealed record DiagnosticsReport(
     ExtractionDiagnostics? ExtractionDiagnostics,
     int IgnoredTotalCount,
     int L0TotalCount,
-    IReadOnlyList<DiagnosticTextItem> Items
+    IReadOnlyList<DiagnosticTextItem> Items,
+    IReadOnlyList<CallRule>? ActiveCallRules = null
 );
