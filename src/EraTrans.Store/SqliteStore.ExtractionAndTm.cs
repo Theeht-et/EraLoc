@@ -154,6 +154,19 @@ public sealed partial class SqliteStore
             }
         }
 
+        if (bundle.Diagnostics is not null)
+        {
+            using var metaCmd = _conn.CreateCommand();
+            metaCmd.Transaction = tx;
+            metaCmd.CommandText = """
+                INSERT INTO meta(key, value)
+                VALUES ('extraction_diagnostics', $val)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                """;
+            metaCmd.Parameters.AddWithValue("$val", JsonSerializer.Serialize(bundle.Diagnostics, AgentTranslationDefaults.JsonOpts));
+            metaCmd.ExecuteNonQuery();
+        }
+
         tx.Commit();
 
         var distinctNewItems = new Dictionary<string, ExtractedItem>(StringComparer.Ordinal);
