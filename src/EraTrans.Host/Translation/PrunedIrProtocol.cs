@@ -283,7 +283,7 @@ public sealed partial class PrunedIrProtocol
             return new CommitIrReport(
                 Ok: false, AcceptedCount: 0, PropagatedOccurrences: 0,
                 LinterRejectedCount: 1,
-                LinterRejections: [new IrLinterIssue("", "", "", "", $"Unknown batchId '{batchId}'.", Hint: "Call eratrans_next_ir to acquire a valid batchId.")],
+                LinterRejections: [new IrLinterIssue("", "", "", "", $"Unknown batchId '{batchId}'.", Hint: "Call eraloc_next_ir to acquire a valid batchId.")],
                 StoreRejectedCount: 0, StoreRejections: []);
         }
         if (batch.Status == "committed")
@@ -291,7 +291,7 @@ public sealed partial class PrunedIrProtocol
             return new CommitIrReport(
                 Ok: false, AcceptedCount: 0, PropagatedOccurrences: 0,
                 LinterRejectedCount: 1,
-                LinterRejections: [new IrLinterIssue("", "", "", "", $"Batch '{batchId}' has already been committed.", Hint: "Call eratrans_next_ir to acquire the next pending batch.")],
+                LinterRejections: [new IrLinterIssue("", "", "", "", $"Batch '{batchId}' has already been committed.", Hint: "Call eraloc_next_ir to acquire the next pending batch.")],
                 StoreRejectedCount: 0, StoreRejections: []);
         }
         if (batch.Status != "leased")
@@ -299,7 +299,7 @@ public sealed partial class PrunedIrProtocol
             return new CommitIrReport(
                 Ok: false, AcceptedCount: 0, PropagatedOccurrences: 0,
                 LinterRejectedCount: 1,
-                LinterRejections: [new IrLinterIssue("", "", "", "", $"Batch '{batchId}' lease has expired or been released (status: {batch.Status}).", Hint: "Call eratrans_next_ir to acquire a fresh batch.")],
+                LinterRejections: [new IrLinterIssue("", "", "", "", $"Batch '{batchId}' lease has expired or been released (status: {batch.Status}).", Hint: "Call eraloc_next_ir to acquire a fresh batch.")],
                 StoreRejectedCount: 0, StoreRejections: []);
         }
 
