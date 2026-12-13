@@ -85,18 +85,6 @@ public static class EraLineSpanScanner
         return args.Count > 0 ? args[0] : null;
     }
 
-    public static IReadOnlyList<FormTextSegmentSpan> ExtractTextSpansInSpan(
-        string rawLine,
-        SourceSpan payloadSpan,
-        bool includeConditionalBranches = true)
-    {
-        if (string.IsNullOrEmpty(rawLine) || payloadSpan.IsEmpty)
-            return [];
-
-        string slice = payloadSpan.Slice(rawLine);
-        return EraFormParser.ExtractTextSpans(slice, payloadSpan.Start, includeConditionalBranches);
-    }
-
     public static IReadOnlyList<FormTextSegmentSpan> ExtractPayloadTextSpans(
         string rawLine,
         string keyword,
