@@ -299,7 +299,8 @@ internal static partial class SafeCallAnalyzer
         int baseOffset = leadingTrim + argGroup.Index;
 
         var result = new List<CallArgSpan>();
-        foreach (var arg in EraTrans.Core.Text.EraLineSpanScanner.SplitTopLevelArgs(rawLine, baseOffset, stopAtInlineComment: true))
+        string boundedLine = rawLine[..(baseOffset + argGroup.Length)];
+        foreach (var arg in EraTrans.Core.Text.EraLineSpanScanner.SplitTopLevelArgs(boundedLine, baseOffset, stopAtInlineComment: true))
         {
             if (arg.IsQuoted)
                 result.Add(new CallArgSpan(arg.ArgIndex, arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End));
