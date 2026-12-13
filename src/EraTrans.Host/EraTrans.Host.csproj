@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>EraTrans.Host</RootNamespace>
-    <AssemblyName>eratrans</AssemblyName>
+    <AssemblyName>eraloc</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\EraTrans.Core\EraTrans.Core.csproj" />
