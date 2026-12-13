@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EraTrans.Core.Models;
+using EraTrans.Core.Validation;
 using EraTrans.Emuera;
 using EraTrans.Host.Translation;
 using EraTrans.Store;
@@ -78,16 +79,16 @@ public sealed class PrunedIrChunkingTests
     }
 
     [Fact]
-    public void LintTranslation_AllowsTernaryDisplayTranslation_WhileBlockingConditionOrPlaceholderCorruption()
+    public void ValidateCommit_AllowsTernaryDisplayTranslation_WhileBlockingConditionOrPlaceholderCorruption()
     {
         string origSimple = @"\@ FLAG:0 == 1 ? 無所属 # 変更 \@";
-        Assert.Null(PrunedIrProtocol.LintTranslation(origSimple, @"\@ FLAG:0 == 1 ? 无所属 # 变更 \@", "PRINTFORM"));
-        Assert.NotNull(PrunedIrProtocol.LintTranslation(origSimple, @"\@ FLAG:1 == 1 ? 无所属 # 变更 \@", "PRINTFORM"));
-        Assert.NotNull(PrunedIrProtocol.LintTranslation(origSimple, @"\@ FLAG:0 == 1 ? 无所属 # 变更", "PRINTFORM"));
+        Assert.DoesNotContain(TranslationLinter.ValidateCommit(origSimple, @"\@ FLAG:0 == 1 ? 无所属 # 变更 \@", "PRINTFORM"), i => i.Severity == LintSeverity.Error);
+        Assert.Contains(TranslationLinter.ValidateCommit(origSimple, @"\@ FLAG:1 == 1 ? 无所属 # 变更 \@", "PRINTFORM"), i => i.Severity == LintSeverity.Error);
+        Assert.Contains(TranslationLinter.ValidateCommit(origSimple, @"\@ FLAG:0 == 1 ? 无所属 # 变更", "PRINTFORM"), i => i.Severity == LintSeverity.Error);
 
         string origNested = @"\@ A ? %CALLNAME:TARGET%は好き # %CALLNAME:TARGET%が嫌い \@";
-        Assert.Null(PrunedIrProtocol.LintTranslation(origNested, @"\@ A ? 喜欢%CALLNAME:TARGET% # 讨厌%CALLNAME:TARGET% \@", "PRINTFORM"));
-        Assert.NotNull(PrunedIrProtocol.LintTranslation(origNested, @"\@ A ? 喜欢对方 # 讨厌%CALLNAME:TARGET% \@", "PRINTFORM"));
+        Assert.DoesNotContain(TranslationLinter.ValidateCommit(origNested, @"\@ A ? 喜欢%CALLNAME:TARGET% # 讨厌%CALLNAME:TARGET% \@", "PRINTFORM"), i => i.Severity == LintSeverity.Error);
+        Assert.Contains(TranslationLinter.ValidateCommit(origNested, @"\@ A ? 喜欢对方 # 讨厌%CALLNAME:TARGET% \@", "PRINTFORM"), i => i.Severity == LintSeverity.Error);
     }
 
     [Fact]
@@ -259,6 +260,41 @@ public sealed class PrunedIrChunkingTests
             Assert.NotNull(report.Warnings);
             Assert.Contains(report.Warnings!, w => w.Reason.StartsWith("GLOSSARY_INCONSISTENCY:") && w.Original.Contains("親密が上がった"));
             Assert.DoesNotContain(report.Warnings!, w => w.Original == "{MARK:親密}");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BuildNextIr_PrioritizesL1CsvBeforeTargetTierErb_WhenCsvFirstIsTrue()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_csvfirst_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB", "SHOP");
+        string csvDir = Path.Combine(root, "CSV");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(erbDir);
+        Directory.CreateDirectory(csvDir);
+
+        File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,親密\n");
+        File.WriteAllText(Path.Combine(erbDir, "SHOP.ERB"), """
+            @SHOP_MAIN
+            PRINTL ショップ画面
+            """);
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using var store = new SqliteStore(dbPath);
+            store.SaveExtraction(bundle);
+
+            var proto = new PrunedIrProtocol();
+            // Request L2 directly with csvFirst=true: should still pull L1 CSV first
+            var first = proto.BuildNextIr(store, TranslationTier.L2_ReachableGameplay, csvFirst: true);
+            Assert.NotNull(first);
+            Assert.Equal(TranslationTier.L1_CoreSkeleton, first!.Tier);
+            Assert.Contains("Abl.csv", first.RelFile, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {

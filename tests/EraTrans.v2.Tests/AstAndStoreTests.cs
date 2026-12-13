@@ -937,4 +937,67 @@ public sealed class AstAndStoreTests
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void SourceWriteBack_PreserveCsvIdentifiers_WritesBackCharaAndStr_WhilePreservingCoreTables()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_wb_csv_{Guid.NewGuid():N}");
+        string outDir = Path.Combine(Path.GetTempPath(), $"era_wb_csv_out_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB");
+        string csvDir = Path.Combine(root, "CSV");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(erbDir);
+        Directory.CreateDirectory(csvDir);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(csvDir, "GameBase.csv"), "タイトル,テストゲーム\n");
+            File.WriteAllText(Path.Combine(csvDir, "Talent.csv"), "0,処女\n");
+            File.WriteAllText(Path.Combine(csvDir, "Chara0.csv"), "番号,0\n名前,博麗霊夢\n呼び名,霊夢\n");
+            File.WriteAllText(Path.Combine(csvDir, "Str.csv"), "0,最初の文字列\n");
+            File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                PRINTL テスト
+                """);
+
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using var store = new SqliteStore(dbPath);
+            store.SaveExtraction(bundle);
+
+            var commits = new List<AgentCommitItem>();
+            foreach (var entry in bundle.Items.GroupBy(i => i.TextHash).Select(g => g.First()))
+            {
+                string tr = entry.Original switch
+                {
+                    "テストゲーム" => "测试游戏",
+                    "処女" => "处女",
+                    "博麗霊夢" => "博丽灵梦",
+                    "霊夢" => "灵梦",
+                    "最初の文字列" => "第一条字符串",
+                    "テスト" => "测试",
+                    _ => entry.Original
+                };
+                commits.Add(new AgentCommitItem(entry.TextHash, tr));
+            }
+            store.CommitTranslations(commits, strict: true);
+
+            var wbReport = new SourceWriteBack().ApplyToDirectory(
+                root,
+                outDir,
+                store.GetWriteBackOccurrences(),
+                new WriteBackOptions(PreserveCsvIdentifiers: true));
+
+            Assert.Equal(0, wbReport.SkippedOccurrences);
+            Assert.Contains("0,処女", File.ReadAllText(Path.Combine(outDir, "CSV", "Talent.csv")));
+            Assert.Contains("タイトル,测试游戏", File.ReadAllText(Path.Combine(outDir, "CSV", "GameBase.csv")));
+            Assert.Contains("名前,博丽灵梦", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara0.csv")));
+            Assert.Contains("呼び名,灵梦", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara0.csv")));
+            Assert.Contains("0,第一条字符串", File.ReadAllText(Path.Combine(outDir, "CSV", "Str.csv")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
+        }
+    }
 }
