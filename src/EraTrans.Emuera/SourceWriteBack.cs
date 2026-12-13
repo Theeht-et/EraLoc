@@ -48,6 +48,7 @@ public sealed class SourceWriteBack
 
         int copiedFiles = CopyDirectory(srcFull, dstFull);
         var warnings = new List<string>();
+        var skippedItems = new List<WriteBackSkippedItem>();
         int patchedFiles = 0;
         int applied = 0;
         int skipped = 0;
@@ -66,8 +67,21 @@ public sealed class SourceWriteBack
             string targetPath = Path.Combine(dstFull, fileGroup.Key.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(targetPath))
             {
-                int count = fileGroup.Count();
-                skipped += count;
+                int count = 0;
+                foreach (var occ in fileGroup)
+                {
+                    count++;
+                    skipped++;
+                    skippedItems.Add(new WriteBackSkippedItem(
+                        occ.RelFile,
+                        occ.LineNo,
+                        occ.SpanStart,
+                        occ.SpanEnd,
+                        occ.Original,
+                        occ.Translation,
+                        Reason: "FILE_NOT_FOUND",
+                        Hint: $"Target file '{fileGroup.Key}' was not found in output directory. Re-run init if files were moved or renamed."));
+                }
                 warnings.Add($"Target file not found: {fileGroup.Key} ({count} occurrences skipped)");
                 continue;
             }
@@ -82,7 +96,19 @@ public sealed class SourceWriteBack
                 int idx = lineGroup.Key - 1;
                 if (idx < 0 || idx >= lines.Length)
                 {
-                    foreach (var _ in lineGroup) skipped++;
+                    foreach (var occ in lineGroup)
+                    {
+                        skipped++;
+                        skippedItems.Add(new WriteBackSkippedItem(
+                            occ.RelFile,
+                            occ.LineNo,
+                            occ.SpanStart,
+                            occ.SpanEnd,
+                            occ.Original,
+                            occ.Translation,
+                            Reason: "LINE_OUT_OF_RANGE",
+                            Hint: $"Line {occ.LineNo} is out of range (file has {lines.Length} lines). Re-run init or patch '{fileGroup.Key}' manually."));
+                    }
                     warnings.Add($"{fileGroup.Key}:{lineGroup.Key} out of range (total {lines.Length} lines)");
                     continue;
                 }
@@ -94,6 +120,15 @@ public sealed class SourceWriteBack
                     if (occ.SpanStart < 0 || occ.SpanEnd > line.Length || occ.SpanStart > occ.SpanEnd)
                     {
                         skipped++;
+                        skippedItems.Add(new WriteBackSkippedItem(
+                            occ.RelFile,
+                            occ.LineNo,
+                            occ.SpanStart,
+                            occ.SpanEnd,
+                            occ.Original,
+                            occ.Translation,
+                            Reason: "SPAN_OUT_OF_BOUNDS",
+                            Hint: $"Span [{occ.SpanStart}..{occ.SpanEnd}] is out of bounds for line length {line.Length}. Re-run init or patch '{fileGroup.Key}:{occ.LineNo}' manually."));
                         warnings.Add($"{fileGroup.Key}:{occ.LineNo} span [{occ.SpanStart}..{occ.SpanEnd}] out of bounds (len={line.Length})");
                         continue;
                     }
@@ -102,6 +137,15 @@ public sealed class SourceWriteBack
                     if (!string.Equals(slice, occ.Original, StringComparison.Ordinal))
                     {
                         skipped++;
+                        skippedItems.Add(new WriteBackSkippedItem(
+                            occ.RelFile,
+                            occ.LineNo,
+                            occ.SpanStart,
+                            occ.SpanEnd,
+                            occ.Original,
+                            occ.Translation,
+                            Reason: "SPAN_MISMATCH",
+                            Hint: $"Expected '{occ.Original}' at [{occ.SpanStart}..{occ.SpanEnd}], found '{slice}'. Re-run init or patch '{fileGroup.Key}:{occ.LineNo}' manually."));
                         warnings.Add($"{fileGroup.Key}:{occ.LineNo} span mismatch: expected '{occ.Original}', found '{slice}'");
                         continue;
                     }
@@ -144,7 +188,8 @@ public sealed class SourceWriteBack
             AppliedOccurrences: applied,
             SkippedOccurrences: skipped,
             Warnings: warnings,
-            DisplayNameInjection: injectionReport
+            DisplayNameInjection: injectionReport,
+            SkippedItems: skippedItems
         );
     }
 
