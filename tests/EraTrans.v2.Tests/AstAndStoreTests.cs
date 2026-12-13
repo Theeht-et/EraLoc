@@ -322,7 +322,7 @@ public sealed class AstAndStoreTests
 
             // 3. tools/list
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
-            Assert.Equal(18, listResp["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(21, listResp["result"]!["tools"]!.AsArray().Count);
 
             // 4. eraloc_init
             string callInit = JsonSerializer.Serialize(new
@@ -362,7 +362,7 @@ public sealed class AstAndStoreTests
             Assert.Null(nextPayload["payload"]!["IdMap"]);
             string batchId = nextPayload["payload"]!["BatchId"]!.GetValue<string>();
             string irPrompt = nextPayload["payload"]!["IrPrompt"]!.GetValue<string>();
-            var idMatch = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\]\s*体力");
+            var idMatch = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\](?:\[[^\]]+\])*\s*体力");
             Assert.True(idMatch.Success, $"Could not find short ID for 体力 in IrPrompt: {irPrompt}");
             string csvId = idMatch.Groups[1].Value;
 
