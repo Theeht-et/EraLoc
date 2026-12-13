@@ -31,35 +31,6 @@ public enum TextStage
 }
 
 /// <summary>
-/// 数据库全局去重后的唯一文本词条（不再使用旧版文件路径+序号 Key）
-/// </summary>
-public sealed record TextEntry(
-    string TextHash,
-    string Original,
-    string Translation,
-    TranslationTier Tier,
-    TextStage Stage,
-    int CharLen,
-    string PlaceholderSig
-);
-
-/// <summary>
-/// 文本在源码中的具体出现位置与轻量语义上下文（专为 AI Agent 理解语境设计）
-/// </summary>
-public sealed record TextOccurrence(
-    long Id,
-    string TextHash,
-    string RelFile,
-    string FuncName,
-    int LineNo,
-    int SpanStart,
-    int SpanEnd,
-    string CommandKind,
-    IReadOnlyList<string> BranchPath,
-    string? CsvField
-);
-
-/// <summary>
 /// 下发给 AI Agent 的工作块：带折叠条件分支骨架，剥离无用运算/排版代码，巨型函数按 CASE/IF 块切分
 /// </summary>
 public sealed record AgentWorkChunk(

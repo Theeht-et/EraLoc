@@ -7,6 +7,7 @@ using MinorShift.Emuera.Headless;
 
 namespace EraTrans.v2.Tests;
 
+[Collection("EmueraEngine")]
 public class P2EvolutionAndSafetyTests
 {
     [Fact]
