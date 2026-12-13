@@ -34,12 +34,10 @@ jobs:
         include:
           - rid: linux-x64
             os: ubuntu-latest
-            bin: eratrans
-            ext: tar.gz
+            bin: eraloc
           - rid: win-x64
             os: windows-latest
-            bin: eratrans.exe
-            ext: zip
+            bin: eraloc.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -72,10 +70,10 @@ jobs:
         shell: bash
         run: |
           set -e
-          BIN="./dist/linux-x64/eratrans"
+          BIN="./dist/linux-x64/eraloc"
           chmod +x "$BIN"
           "$BIN" --help > /dev/null
-          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}\n' | "$BIN" mcp --db /tmp/ci_mcp.db | grep -q '"eratrans-mcp"'
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}\n' | "$BIN" mcp --db /tmp/ci_mcp.db | grep -q '"eraloc-mcp"'
           mkdir -p /tmp/ci_game/CSV /tmp/ci_game/ERB
           printf 'コード,1000\nバージョン,100\n' > /tmp/ci_game/CSV/GameBase.csv
           printf '@SYSTEM_TITLE\nPRINTL テスト\nWAIT\n' > /tmp/ci_game/ERB/MAIN.ERB
@@ -87,11 +85,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $bin = ".\dist\win-x64\eratrans.exe"
+          $bin = ".\dist\win-x64\eraloc.exe"
           & $bin --help | Out-Null
           $initReq = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}'
           $mcpOut = $initReq | & $bin mcp --db "$env:TEMP\ci_mcp.db"
-          if ($mcpOut -notmatch '"eratrans-mcp"') { throw "MCP initialize failed" }
+          if ($mcpOut -notmatch '"eraloc-mcp"') { throw "MCP initialize failed" }
           New-Item -ItemType Directory -Force -Path "$env:TEMP\ci_game\CSV", "$env:TEMP\ci_game\ERB" | Out-Null
           Set-Content -Path "$env:TEMP\ci_game\CSV\GameBase.csv" -Value "コード,1000`nバージョン,100" -Encoding UTF8
           Set-Content -Path "$env:TEMP\ci_game\ERB\MAIN.ERB" -Value "@SYSTEM_TITLE`nPRINTL テスト`nWAIT" -Encoding UTF8
@@ -108,25 +106,11 @@ jobs:
           cp README.md "stage/${{ matrix.rid }}/"
           if [ -f mcp.example.json ]; then cp mcp.example.json "stage/${{ matrix.rid }}/"; fi
 
-      - name: Create archive (tar.gz)
-        if: matrix.ext == 'tar.gz'
-        shell: bash
-        run: |
-          mkdir -p artifacts
-          tar -czf "artifacts/eratrans-${{ matrix.rid }}.tar.gz" -C "stage/${{ matrix.rid }}" .
-
-      - name: Create archive (zip)
-        if: matrix.ext == 'zip'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
-          Compress-Archive -Path "stage\${{ matrix.rid }}\*" -DestinationPath "artifacts\eratrans-${{ matrix.rid }}.zip" -Force
-
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: eratrans-${{ matrix.rid }}
-          path: artifacts/*
+          name: eraloc-${{ matrix.rid }}
+          path: stage/${{ matrix.rid }}/*
           retention-days: 7
 
   release:
@@ -139,22 +123,22 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
-          merge-multiple: true
 
-      - name: Rename assets with tag and compute SHA256
+      - name: Package release archives and compute SHA256
         shell: bash
         run: |
-          cd release-assets
+          set -e
           TAG="${GITHUB_REF_NAME}"
-          mv eratrans-linux-x64.tar.gz "eratrans-${TAG}-linux-x64.tar.gz"
-          mv eratrans-win-x64.zip "eratrans-${TAG}-win-x64.zip"
-          sha256sum eratrans-*.tar.gz eratrans-*.zip > SHA256SUMS.txt
+          chmod +x release-assets/eraloc-linux-x64/eraloc
+          tar -czf "release-assets/eraloc-${TAG}-linux-x64.tar.gz" -C release-assets/eraloc-linux-x64 .
+          (cd release-assets/eraloc-win-x64 && zip -r "../eraloc-${TAG}-win-x64.zip" .)
+          (cd release-assets && sha256sum "eraloc-${TAG}-linux-x64.tar.gz" "eraloc-${TAG}-win-x64.zip" > SHA256SUMS.txt)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            release-assets/eratrans-*.tar.gz
-            release-assets/eratrans-*.zip
+            release-assets/eraloc-*.tar.gz
+            release-assets/eraloc-*.zip
             release-assets/SHA256SUMS.txt
