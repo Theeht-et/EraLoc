@@ -27,6 +27,17 @@ public static class ApplyWorkflow
         bool preserveCsvIdentifiers = true,
         bool verify = false)
     {
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string fullGame = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string fullOut = Path.GetFullPath(outDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        if (fullOut.StartsWith(fullGame + Path.DirectorySeparatorChar, cmp))
+        {
+            throw new InvalidOperationException(
+                $"outDir ('{outDir}') cannot be a subdirectory inside gameDir ('{gameDir}'). Choose a sibling or separate output directory.");
+        }
+
+
         using var store = new SqliteStore(dbPath);
         var occurrences = store.GetWriteBackOccurrences();
         var report = new SourceWriteBack().ApplyToDirectory(

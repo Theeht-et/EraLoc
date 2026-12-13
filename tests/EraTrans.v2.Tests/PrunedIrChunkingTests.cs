@@ -54,8 +54,10 @@ public sealed class PrunedIrChunkingTests
             Assert.DoesNotContain("SHOW_SHOP", csvPayload.IrPrompt);
 
             // 提交 CSV 译文后，下一个 chunk 跨越两个 ERB 文件
-            var csvCommits = csvPayload.IdMap.Select(kv => new AgentCommitItem(kv.Value.Hash, kv.Value.Original + "_译")).ToList();
+            var csvBatch = store.GetIrBatch(csvPayload.BatchId)!;
+            var csvCommits = csvBatch.Items.Values.Select(v => new AgentCommitItem(v.TextHash, v.Original + "_译")).ToList();
             store.CommitTranslations(csvCommits, strict: true);
+            store.MarkBatchCommitted(csvPayload.BatchId);
 
             // 2. 第二个 chunk 跨越 A_MENU.ERB 和 B_SHOP.ERB，正文中应分段输出各自 [FUNC] 标题并正确闭合前一个分支
             var erbPayload = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, maxChars: 12000, maxEntries: 200);
@@ -118,34 +120,32 @@ public sealed class PrunedIrChunkingTests
             Assert.NotNull(payload);
             Assert.Equal(2, payload!.ItemCount);
 
-            string mapJson = JsonSerializer.Serialize(payload.IdMap);
-            var ids = payload.IdMap.Keys.ToList();
+            var batch = store.GetIrBatch(payload.BatchId)!;
+            var ids = batch.Items.Keys.ToList();
 
             // 1. 仅提交第1条且 allowPartial=false 时，第2条仍在 Pending，应报 Missing translation
             string firstOnlyJson = JsonSerializer.Serialize(new Dictionary<string, string>
             {
                 [ids[0]] = "第一条消息"
             });
-            var firstNode = JsonNode.Parse(JsonSerializer.Serialize(proto.CommitIr(store, firstOnlyJson, mapJson)))!;
+            var firstNode = JsonNode.Parse(JsonSerializer.Serialize(proto.CommitIr(store, payload.BatchId, firstOnlyJson)))!;
             Assert.False(firstNode["ok"]!.GetValue<bool>());
             Assert.Equal(1, firstNode["acceptedCount"]!.GetValue<int>());
             Assert.Equal(1, firstNode["linterRejectedCount"]!.GetValue<int>());
 
-            // 2. 使用同一份 idmap 仅补交第2条（含三元内联条件译文）时，已翻译的第1条应自动跳过不再报错
+            // 2. 使用同一个 batchId 仅补交第2条（含三元内联条件译文）时，已翻译的第1条应自动跳过不再报错
             string secondOnlyJson = JsonSerializer.Serialize(new Dictionary<string, string>
             {
                 [ids[1]] = @"\@ FLAG:0 == 1 ? 无所属 # 变更 \@"
             });
-            var retryNode = JsonNode.Parse(JsonSerializer.Serialize(proto.CommitIr(store, secondOnlyJson, mapJson)))!;
+            var retryNode = JsonNode.Parse(JsonSerializer.Serialize(proto.CommitIr(store, payload.BatchId, secondOnlyJson)))!;
             Assert.True(retryNode["ok"]!.GetValue<bool>());
             Assert.Equal(1, retryNode["acceptedCount"]!.GetValue<int>());
             Assert.Equal(0, retryNode["linterRejectedCount"]!.GetValue<int>());
 
-            // 3. allowPartial=true 时，即使漏掉未翻译条目也应允许局部提交且不报 Missing
-            string emptyPartialJson = "{}";
-            var allowPartialNode = JsonNode.Parse(JsonSerializer.Serialize(proto.CommitIr(store, emptyPartialJson, mapJson, allowPartial: true)))!;
-            Assert.True(allowPartialNode["ok"]!.GetValue<bool>());
-            Assert.Equal(0, allowPartialNode["linterRejectedCount"]!.GetValue<int>());
+            // 3. 已完成提交的 batchId 再次提交应明确拒绝
+            var alreadyDone = proto.CommitIr(store, payload.BatchId, "{}");
+            Assert.False(alreadyDone.Ok);
         }
         finally
         {
@@ -176,11 +176,11 @@ public sealed class PrunedIrChunkingTests
             var payload = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, maxChars: 12000, maxEntries: 50);
             Assert.NotNull(payload);
 
-            string fullPayloadJson = JsonSerializer.Serialize(payload);
-            string firstId = payload.IdMap.Keys.First();
+            var batch = store.GetIrBatch(payload!.BatchId)!;
+            string firstId = batch.Items.Keys.First();
             string fencedAiJson = $"```json\n{{\"{firstId}\": \"第一条消息\"}}\n```";
 
-            var result = proto.CommitIr(store, fencedAiJson, fullPayloadJson);
+            var result = proto.CommitIr(store, payload.BatchId, fencedAiJson);
             Assert.True(result.Ok);
             Assert.Equal(1, result.AcceptedCount);
             Assert.Equal(0, result.LinterRejectedCount);
@@ -221,17 +221,20 @@ public sealed class PrunedIrChunkingTests
             ]);
 
             var proto = new PrunedIrProtocol();
-            // 先完成 CSV chunk（这里故意把 CSV 留给上面已写入的术语表，直接测 ERB）
+            // 先完成 CSV chunk
             var csvPayload = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, maxChars: 12000, maxEntries: 50);
             Assert.NotNull(csvPayload);
-            store.CommitTranslations(csvPayload!.IdMap.Select(kv => new AgentCommitItem(kv.Value.Hash, kv.Key == "x" ? "" : (kv.Value.Original == "親密" ? "亲密度" : "顺从"))).ToList(), strict: true);
+            var csvBatch = store.GetIrBatch(csvPayload!.BatchId)!;
+            store.CommitTranslations(csvBatch.Items.Values.Select(v => new AgentCommitItem(v.TextHash, v.Original == "親密" ? "亲密度" : "顺从")).ToList(), strict: true);
+            store.MarkBatchCommitted(csvPayload.BatchId);
 
             var erbPayload = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, maxChars: 12000, maxEntries: 50);
             Assert.NotNull(erbPayload);
             Assert.Equal(3, erbPayload!.ItemCount);
+            var erbBatch = store.GetIrBatch(erbPayload.BatchId)!;
 
             // 验证所有 ID 均为 2 位数字+字母混杂短 ID（1 个数字 + 1 个大写字母）
-            foreach (string id in erbPayload.IdMap.Keys)
+            foreach (string id in erbBatch.Items.Keys)
             {
                 Assert.Equal(2, id.Length);
                 Assert.True(id.Count(char.IsDigit) == 1 && id.Count(c => c is >= 'A' and <= 'Z') == 1,
@@ -242,7 +245,7 @@ public sealed class PrunedIrChunkingTests
             // 提交译文：第1条故意不用“亲密度”而用“好感”，第2条正确用“顺从”，第3条仅在占位符内含“親密”
             // 并且测试小写 key（如 2a）也能正常匹配 2A
             var aiDict = new Dictionary<string, string>();
-            foreach (var (id, meta) in erbPayload.IdMap)
+            foreach (var (id, meta) in erbBatch.Items)
             {
                 if (meta.Original.Contains("親密が上がった"))
                     aiDict[id.ToLowerInvariant()] = "好感提升了";
@@ -252,7 +255,7 @@ public sealed class PrunedIrChunkingTests
                     aiDict[id] = "{MARK:親密}";
             }
 
-            var report = proto.CommitIr(store, JsonSerializer.Serialize(aiDict), JsonSerializer.Serialize(erbPayload.IdMap));
+            var report = proto.CommitIr(store, erbPayload.BatchId, JsonSerializer.Serialize(aiDict));
             Assert.True(report.Ok);
             Assert.Equal(3, report.AcceptedCount);
             Assert.Equal(0, report.LinterRejectedCount);
@@ -322,7 +325,7 @@ public sealed class PrunedIrChunkingTests
             var chunk = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, csvFirst: false);
             Assert.NotNull(chunk);
             Assert.Contains("Abl.csv", chunk!.RelFile, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains(chunk.IdMap, kv => kv.Value.Original == "親密");
+            Assert.Contains("親密", chunk.IrPrompt);
         }
         finally
         {
@@ -365,6 +368,71 @@ public sealed class PrunedIrChunkingTests
             Assert.Equal(2, report.AcceptedCount);
             Assert.NotNull(report.Warnings);
             Assert.Contains(report.Warnings!, w => w.Code == "GLOSSARY_INCONSISTENCY" && w.TextHash == erbItem.Hash);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task BuildNextIr_ConcurrentSubagents_IsolateLeasedBatchesAndPreventShortIdCollisions()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_ir_conc_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB", "SYSTEM");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(erbDir);
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("@SYSTEM_TITLE");
+        for (int i = 1; i <= 12; i++)
+            sb.AppendLine($"PRINTL 台詞テスト番号{i}");
+        File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), sb.ToString());
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using (var initStore = new SqliteStore(dbPath))
+            {
+                initStore.SaveExtraction(bundle);
+            }
+
+            // 6 个子代理并发领取每批 2 条，总共 12 条应零重叠、零锁冲突
+            var tasks = Enumerable.Range(0, 6).Select(_ => Task.Run(() =>
+            {
+                using var s = new SqliteStore(dbPath);
+                var proto = new PrunedIrProtocol();
+                return proto.BuildNextIr(s, TranslationTier.L1_CoreSkeleton, maxChars: 4000, maxEntries: 2, csvFirst: false);
+            })).ToArray();
+
+            var payloads = await Task.WhenAll(tasks);
+            Assert.All(payloads, p => Assert.NotNull(p));
+
+            var batchIds = payloads.Select(p => p!.BatchId).ToHashSet(StringComparer.Ordinal);
+            Assert.Equal(6, batchIds.Count);
+
+            var allHashes = new HashSet<string>(StringComparer.Ordinal);
+            using var verifyStore = new SqliteStore(dbPath);
+            var verifyProto = new PrunedIrProtocol();
+
+            // 再领第 7 批应返回 null（因为全部 12 条都已被活跃租约锁定）
+            Assert.Null(verifyProto.BuildNextIr(verifyStore, TranslationTier.L1_CoreSkeleton, maxChars: 4000, maxEntries: 2, csvFirst: false));
+
+            foreach (var p in payloads)
+            {
+                var batch = verifyStore.GetIrBatch(p!.BatchId)!;
+                var aiDict = new Dictionary<string, string>();
+                foreach (var (sid, item) in batch.Items)
+                {
+                    Assert.True(allHashes.Add(item.TextHash), $"Duplicate hash leased across batches: {item.TextHash}");
+                    aiDict[sid] = "译文_" + item.Original;
+                }
+                var res = verifyProto.CommitIr(verifyStore, p.BatchId, JsonSerializer.Serialize(aiDict));
+                Assert.True(res.Ok);
+                Assert.Equal(2, res.AcceptedCount);
+            }
+
+            Assert.Equal(12, allHashes.Count);
         }
         finally
         {

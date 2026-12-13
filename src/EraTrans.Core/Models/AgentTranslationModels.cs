@@ -21,6 +21,7 @@ public enum TranslationTier
     L3_BulkContentAndKojo = 3
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum TextStage
 {
     Ignored = -1,
@@ -204,6 +205,53 @@ public sealed record EmueraBaselineDiffReport(
     int NewLevel2,
     int NewLevel3,
     IReadOnlyList<EmueraDiagnosticItem> NewDiagnostics
+);
+
+public sealed record IrBatchItem(
+    string ShortId,
+    string TextHash,
+    string Original,
+    string CommandKind,
+    string RelFile,
+    string FuncName
+);
+
+public sealed record IrBatchRecord(
+    string BatchId,
+    TranslationTier Tier,
+    string Status,
+    string LeasedAt,
+    string LeasedUntil,
+    string? CommittedAt,
+    IReadOnlyDictionary<string, IrBatchItem> Items
+);
+
+public sealed record TextOccurrenceSummary(
+    string RelFile,
+    string FuncName,
+    int LineNo,
+    string CommandKind
+);
+
+public sealed record TextQueryEntry(
+    string TextHash,
+    string Original,
+    string Translation,
+    TranslationTier Tier,
+    TextStage Stage,
+    int OccurrenceCount,
+    IReadOnlyList<TextOccurrenceSummary> SampleOccurrences
+);
+
+public sealed record TextQueryResult(
+    int TotalMatched,
+    IReadOnlyList<TextQueryEntry> Items
+);
+
+public sealed record TextResetReport(
+    int ResetCount,
+    int SkippedVerifiedCount,
+    int ReleasedBatchCount
 );
 
 public static class AgentTranslationDefaults

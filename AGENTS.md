@@ -21,16 +21,16 @@ When acting as a localization agent via the `eratrans` MCP server (configured in
 
 ---
 
-## 2. Standard 3-Phase Translation Protocol (Pruned-IR Primary)
+## 2. Standard 3-Phase Translation Protocol (Pruned-IR + Server-Side Batch Lease)
 
 ### Phase 1: Translate CSV Glossary Terms First
 CSV tables (`Abl.csv`, `Talent.csv`, `Train.csv`, `Item.csv`, `Flag.csv`, `Chara*.csv`, etc.) define core game terminology. Translating them first locks terminology before ERB dialogue/UI translation begins.
 
-1. Fetch the next chunk (CSV terms are prioritized automatically before ERB in each tier):
-   - MCP: `eratrans_next_ir` with `{"tier": "L1_CoreSkeleton", "maxEntries": 80}`
-   - CLI: `dotnet run --project src/EraTrans.Host -- next-ir --db eratrans.db --tier L1_CoreSkeleton --map-out idmap.json`
+1. Lease the next chunk (CSV terms are prioritized automatically before ERB in each tier):
+   - MCP: `eratrans_next_ir` with `{"tier": "L1_CoreSkeleton", "maxEntries": 80}` (returns `BatchId` and `IrPrompt`; no external `idMap` needed)
+   - CLI: `dotnet run --project src/EraTrans.Host -- next-ir --db eratrans.db --tier L1_CoreSkeleton`
 2. Translate concisely and consistently (keep UI/stat labels short and natural).
-3. Commit via `eratrans_commit_ir` (with `idMap` from `next-ir`, or CLI `commit-ir --db eratrans.db --map idmap.json --in tr.json`, where `--map` also accepts the full `next-ir` JSON output). Committed CSV terms automatically sync into the `glossary` table and appear in `[GLOSSARY]` hints in subsequent ERB chunks.
+3. Commit via `eratrans_commit_ir` with `{"batchId": "<BatchId>", "translations": {"2A": "..."}}` (or CLI `commit-ir --db eratrans.db --batch <BatchId> --in tr.json`). Committed CSV terms automatically sync into the `glossary` table and appear in `[GLOSSARY]` hints in subsequent ERB chunks.
 4. Optionally pin or adjust critical terms via `eratrans_glossary_upsert`.
 
 ### Phase 2: Translate ERB Scripts by Tier (`L1` -> `L2` -> `L3`)
@@ -40,10 +40,12 @@ Work through tiers in priority order:
 3. `L3_BulkContentAndKojo` — Character dialogue (`KOJO`) and bulk flavor text.
 
 For each chunk:
-1. Call `eratrans_next_ir` with `{"tier": "<Tier>", "maxChars": 12000, "maxEntries": 80}`.
+1. Call `eratrans_next_ir` with `{"tier": "<Tier>", "maxChars": 12000, "maxEntries": 80}` (optionally pass `filePrefix` such as `"ERB/KOJO/"` to shard work across parallel subagents without overlap).
 2. Translate every `[2A]` / `[B9]` short-ID item into natural target-language prose while honoring `[GLOSSARY]` hints and branch context (`IF`/`CASE`).
-3. Commit via `eratrans_commit_ir` (which runs the unified `TranslationLinter.ValidateCommit` gate).
-4. If any item is rejected, inspect the returned `Reason`, `RelFile`, `FuncName`, `LineNo`, and `Hint`, fix the rejected IDs, and re-commit with the same `idMap` (already-accepted items are skipped automatically).
+3. Commit via `eratrans_commit_ir` with `batchId` and `translations` (which runs the unified `TranslationLinter.ValidateCommit` gate).
+4. If any item is rejected, inspect the returned `LinterRejections` and `StoreRejectionDetails` (`Id`, `Original`, `Reason`, `RelFile`, `FuncName`, `LineNo`, `Hint`), fix the rejected IDs, and re-commit with the same `batchId` (already-accepted items are skipped automatically).
+5. If a subagent aborts mid-batch (or after `allowPartial: true`), call `eratrans_release_batch` (`batchId`) to release the lease immediately for other agents.
+6. To inspect, fix, or re-queue committed entries, use `eratrans_query_texts`, `eratrans_update_text`, and `eratrans_reset_texts` (`Verified` entries are protected unless `includeVerified: true`).
 
 ### Strict Rules (Never Violate)
 - **Preserve all placeholders verbatim**: `%...%` (e.g. `%CALLNAME:TARGET%`, `%TOSTR(LOCAL)%`), `{...}` (e.g. `{LOCAL}`, `{0}`), and `\@...\@` inline conditionals. Never translate variable names, alter delimiter counts, or invent new placeholders.
