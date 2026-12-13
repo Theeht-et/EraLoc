@@ -151,4 +151,42 @@ public sealed class PrunedIrChunkingTests
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void CommitIr_AcceptsFullNextIrPayloadAsMap_AndStripsMarkdownFences()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_ir_ergo_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB", "SYSTEM");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(erbDir);
+
+        File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL 最初のメッセージ
+            """);
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using var store = new SqliteStore(dbPath);
+            store.SaveExtraction(bundle);
+
+            var proto = new PrunedIrProtocol();
+            var payload = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, maxChars: 12000, maxEntries: 50);
+            Assert.NotNull(payload);
+
+            string fullPayloadJson = JsonSerializer.Serialize(payload);
+            string fencedAiJson = "```json\n{\"1\": \"第一条消息\"}\n```";
+
+            var result = proto.CommitIr(store, fencedAiJson, fullPayloadJson);
+            Assert.True(result.Ok);
+            Assert.Equal(1, result.AcceptedCount);
+            Assert.Equal(0, result.LinterRejectedCount);
+            Assert.Equal(0, result.StoreRejectedCount);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }
