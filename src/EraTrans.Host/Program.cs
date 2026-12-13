@@ -132,7 +132,30 @@ public static class Program
                     GetArg("--cases"),
                     int.TryParse(GetArg("--max-width"), out int mw) ? mw : 0,
                     args.Contains("--smoke"),
-                    GetArg("--overlay")),
+                    GetArg("--overlay"),
+                    args.Contains("--preview")),
+                "read-source" => RunReadSourceCli(
+                    GetArg("--game"),
+                    GetArg("--file"),
+                    int.TryParse(GetArg("--start"), out int rsl) ? rsl : null,
+                    int.TryParse(GetArg("--end"), out int rel) ? rel : null,
+                    int.TryParse(GetArg("--line"), out int ral) ? ral : null,
+                    int.TryParse(GetArg("--context"), out int rctx) ? rctx : 15,
+                    int.TryParse(GetArg("--max-lines"), out int rml) ? rml : 120),
+                "scan-unextracted" => RunScanUnextractedCli(
+                    GetArg("--game"),
+                    GetArg("--db") ?? "eraloc.db",
+                    GetArg("--file-prefix"),
+                    GetArg("--category"),
+                    int.TryParse(GetArg("--limit"), out int sulim) ? sulim : 100,
+                    int.TryParse(GetArg("--offset"), out int suoff) ? suoff : 0),
+                "diagnostics" => RunDiagnosticsCli(
+                    GetArg("--db") ?? "eraloc.db",
+                    !args.Contains("--no-ignored"),
+                    args.Contains("--include-l0"),
+                    GetArg("--search"),
+                    int.TryParse(GetArg("--limit"), out int dlim) ? dlim : 100,
+                    int.TryParse(GetArg("--offset"), out int doff) ? doff : 0),
                 "mcp" => RunMcp(GetArg("--db") ?? "eraloc.db"),
                 _ => Fail($"Unknown command: {cmd}")
             };
@@ -422,7 +445,7 @@ public static class Program
         return 0;
     }
 
-    private static int RunBatchCli(string? gameDir, string? casesPath, int maxWidthChars, bool smoke, string? overlayPath)
+    private static int RunBatchCli(string? gameDir, string? casesPath, int maxWidthChars, bool smoke, string? overlayPath, bool includePreview)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         List<BatchTestCase> cases = [];
@@ -442,7 +465,8 @@ public static class Program
             cases: cases,
             smoke: smoke,
             overlayPath: overlayPath,
-            maxLineWidthChars: maxWidthChars);
+            maxLineWidthChars: maxWidthChars,
+            includeOutputPreview: includePreview);
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             ok = result.Ok,
@@ -451,6 +475,31 @@ public static class Program
             report = result.Report
         }, AgentTranslationDefaults.JsonOpts));
         return result.Ok ? 0 : 2;
+    }
+
+    private static int RunReadSourceCli(string? gameDir, string? relFile, int? startLine, int? endLine, int? aroundLine, int contextLines, int maxLines)
+    {
+        if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
+        if (string.IsNullOrWhiteSpace(relFile)) return Fail("Missing --file <relFile>");
+        var report = HostWorkflows.ReadSource(gameDir, relFile, startLine, endLine, aroundLine, contextLines, maxLines);
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, report }, AgentTranslationDefaults.JsonOpts));
+        return 0;
+    }
+
+    private static int RunScanUnextractedCli(string? gameDir, string dbPath, string? filePrefix, string? category, int limit, int offset)
+    {
+        if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
+        var report = HostWorkflows.ScanUnextracted(gameDir, dbPath, filePrefix, category, limit, offset);
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, report }, AgentTranslationDefaults.JsonOpts));
+        return 0;
+    }
+
+    private static int RunDiagnosticsCli(string dbPath, bool includeIgnored, bool includeL0, string? search, int limit, int offset)
+    {
+        using var store = new SqliteStore(dbPath);
+        var report = store.GetDiagnosticsReport(includeIgnored, includeL0, search, limit, offset);
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, report }, AgentTranslationDefaults.JsonOpts));
+        return 0;
     }
 
     private static int RunMcp(string dbPath)
@@ -493,7 +542,10 @@ public static class Program
               lint      --db <path> [--max-printc-width 28] [--limit 200]  Run static format & width lint
               glossary-list --db <path> [--table T] [--translated-only]  List glossary terms
               glossary-set  --db <path> [--table T --original O --translation X]  Upsert glossary terms
-              run-batch   --game <dir> [--smoke] [--cases f.json] [--max-width N]  Run headless batch/smoke test
+              run-batch   --game <dir> [--smoke] [--cases f.json] [--max-width N] [--preview]  Run headless batch/smoke test
+              read-source --game <dir> --file <relFile> [--line N] [--context 15]  Read raw ERB/CSV source lines
+              scan-unextracted --game <dir> [--db <path>] [--file-prefix P] [--category C]  Find unextracted Japanese ERB lines
+              diagnostics --db <path> [--include-l0] [--search Q]  Inspect extraction diagnostics & ignored/L0 items
               mcp       [--db <path>]                Run stdio MCP Server for AI Agents
             """);
     }
