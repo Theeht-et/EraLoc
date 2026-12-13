@@ -80,7 +80,7 @@ public sealed partial class PrunedIrProtocol
                 chunk = store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: true);
             }
         }
-        chunk ??= store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: false);
+        chunk ??= store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: csvFirst ? false : null);
         return chunk is null ? null : BuildIrFromChunk(chunk);
     }
 

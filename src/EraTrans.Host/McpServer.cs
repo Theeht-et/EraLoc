@@ -365,7 +365,7 @@ public sealed class McpServer
                 {
                     dbPath = new { type = "string", description = "Optional path to eratrans.db." },
                     tier = new { type = "string", description = "TranslationTier (L1_CoreSkeleton, L2_ReachableGameplay, L3_BulkContentAndKojo)." },
-                    maxChars = new { type = "integer", description = "Maximum Japanese characters per chunk (default 3500)." },
+                    maxChars = new { type = "integer", description = "Maximum Japanese characters per chunk (default 4000)." },
                     maxEntries = new { type = "integer", description = "Maximum unique entries per chunk (default 80)." }
                 }
             }
@@ -373,7 +373,7 @@ public sealed class McpServer
         new
         {
             name = "eratrans_commit_ir",
-            description = "Commit Pruned-IR translations ({\"2A\": \"...\"}) using the IdMap returned by eratrans_next_ir, running Emuera Linter (placeholders, \\@...\\@ balance, HTML_PRINT attributes) before SQLite strict commit.",
+            description = "Commit Pruned-IR translations ({\"2A\": \"...\"}) using the IdMap returned by eratrans_next_ir, running Emuera Linter (placeholders, \\@...\\@ balance, HTML_PRINT attributes) and glossary consistency checks during SQLite strict commit.",
             inputSchema = new
             {
                 type = "object",

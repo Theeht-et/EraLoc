@@ -358,7 +358,7 @@ public static class Program
               commit-ir --db <path> --map <idmap.json|next-ir.json> [--in <tr.json>] [--allow-partial] Commit minimal {"id":"trans"} JSON
               translate --db <path> [--tier L1_...]  Run automated LLM batch translation with CSV-first glossary & retry
                         [--api-base <url>] [--api-key <key>] [--model <name>]
-                        [--max-chars 4000] [--max-entries 40] [--max-chunks 0]
+                        [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
               apply     --game <dir> --db <path> --out <dir>  Write translations back (preserves CSV IDs by default)

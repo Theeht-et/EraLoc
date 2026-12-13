@@ -361,6 +361,11 @@ public sealed class SqliteStore : IDisposable
         var sgTr = syncGlosCmd.Parameters.Add("$tr", SqliteType.Text);
         var sgH = syncGlosCmd.Parameters.Add("$h", SqliteType.Text);
 
+        using var glosTableCmd = _conn.CreateCommand();
+        glosTableCmd.Transaction = tx;
+        glosTableCmd.CommandText = "SELECT table_name FROM glossary WHERE original = $o;";
+        var pGtO = glosTableCmd.Parameters.Add("$o", SqliteType.Text);
+
         string now = DateTime.UtcNow.ToString("O");
         foreach (var item in commitList)
         {
@@ -429,7 +434,24 @@ public sealed class SqliteStore : IDisposable
             {
                 sgTr.Value = item.Translation;
                 sgH.Value = item.Hash;
-                syncGlosCmd.ExecuteNonQuery();
+                int synced = syncGlosCmd.ExecuteNonQuery();
+                if (synced > 0 && glossaryHints is not null)
+                {
+                    pGtO.Value = origText;
+                    var tables = new List<string>();
+                    using (var gr = glosTableCmd.ExecuteReader())
+                    {
+                        while (gr.Read())
+                        {
+                            tables.Add(gr.GetString(0));
+                        }
+                    }
+                    glossaryHints.RemoveAll(h => string.Equals(h.Original, origText, StringComparison.Ordinal));
+                    foreach (var tbl in tables)
+                    {
+                        glossaryHints.Add(new GlossaryHint(tbl, origText, item.Translation));
+                    }
+                }
             }
 
             if (glossaryHints is { Count: > 0 }

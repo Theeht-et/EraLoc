@@ -301,4 +301,74 @@ public sealed class PrunedIrChunkingTests
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void BuildNextIr_IncludesCsvEntriesInTargetTier_WhenCsvFirstIsFalse()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_nocsvfirst_{Guid.NewGuid():N}");
+        string csvDir = Path.Combine(root, "CSV");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(csvDir);
+
+        File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,親密\n");
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using var store = new SqliteStore(dbPath);
+            store.SaveExtraction(bundle);
+
+            var proto = new PrunedIrProtocol();
+            var chunk = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, csvFirst: false);
+            Assert.NotNull(chunk);
+            Assert.Contains("Abl.csv", chunk!.RelFile, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(chunk.IdMap, kv => kv.Value.Original == "親密");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CommitTranslations_DetectsGlossaryInconsistency_WhenCsvAndErbCommittedInSameBatch()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_samebatch_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB");
+        string csvDir = Path.Combine(root, "CSV");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(erbDir);
+        Directory.CreateDirectory(csvDir);
+
+        File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,親密\n");
+        File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
+            @EVENTFIRST
+            PRINTL 親密が上がった
+            """);
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using var store = new SqliteStore(dbPath);
+            store.SaveExtraction(bundle);
+
+            var csvItem = store.GetNextWorkChunk(TranslationTier.L1_CoreSkeleton, csvOnly: true)!.Items.Single(i => i.Original == "親密");
+            var erbItem = store.GetNextWorkChunk(TranslationTier.L1_CoreSkeleton, csvOnly: false)!.Items.Single(i => i.Original == "親密が上がった");
+
+            // Commit CSV term and conflicting ERB translation in the exact same batch
+            var report = store.CommitTranslations(new[]
+            {
+                new AgentCommitItem(csvItem.Hash, "亲密度", TextStage.Translated),
+                new AgentCommitItem(erbItem.Hash, "好感度提升了", TextStage.Translated)
+            }, strict: true, checkGlossary: true);
+
+            Assert.Equal(2, report.AcceptedCount);
+            Assert.NotNull(report.Warnings);
+            Assert.Contains(report.Warnings!, w => w.Code == "GLOSSARY_INCONSISTENCY" && w.TextHash == erbItem.Hash);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }
