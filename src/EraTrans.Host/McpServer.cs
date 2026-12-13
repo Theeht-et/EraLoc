@@ -1,3 +1,4 @@
+using EraTrans.Core.Overlay;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EraTrans.Core.Models;
@@ -145,7 +146,7 @@ public sealed class McpServer
 
         var bundle = new AstExtractor().ExtractFromGame(gameDir);
         using var store = new SqliteStore(dbPath);
-        store.SaveExtraction(bundle);
+        var diff = store.SaveExtractionWithDiff(bundle);
         var stats = store.GetStats();
 
         return new
@@ -155,6 +156,7 @@ public sealed class McpServer
             functionCount = bundle.Functions.Count,
             occurrenceCount = bundle.Items.Count,
             diagnostics = bundle.Diagnostics,
+            diff,
             stats
         };
     }
@@ -429,8 +431,17 @@ public sealed class McpServer
             cases = [new BatchTestCase("smoke_title", "SYSTEM_TITLE", Inputs: null, UseTitleFlow: true, AutoEnsureCharacter: true)];
         }
 
+        string? overlayPath = args["overlayPath"]?.GetValue<string>();
+        I18nOverlay? overlay = null;
+        if (!string.IsNullOrWhiteSpace(overlayPath))
+        {
+            if (!File.Exists(overlayPath))
+                throw new FileNotFoundException($"Overlay file not found: {overlayPath}", overlayPath);
+            overlay = I18nOverlay.LoadFromFile(overlayPath);
+        }
+
         using var session = new HeadlessRuntimeSession();
-        session.Initialize(gameDir);
+        session.Initialize(gameDir, overlay != null ? overlay.Translate : null);
         var report = session.RunBatch(new BatchRunRequest(
             Cases: cases,
             MaxLineWidthChars: maxLineWidthChars,
@@ -438,7 +449,15 @@ public sealed class McpServer
             CheckUnresolvedPlaceholders: checkPlaceholders,
             CoverageScopeFunctions: scopeFunctions));
 
-        return new { ok = report.FailedCases == 0, smokeMode = isSmoke, report };
+        return new
+        {
+            ok = report.FailedCases == 0,
+            smokeMode = isSmoke,
+            overlayApplied = overlay != null,
+            overlayExactCount = overlay?.ExactCount ?? 0,
+            overlayTemplateCount = overlay?.TemplateCount ?? 0,
+            report
+        };
     }
 
     private static string MakeError(JsonNode? id, int code, string message) =>
@@ -780,7 +799,8 @@ public sealed class McpServer
                     maxLineWidthChars = new { type = "integer", description = "Maximum display width in East Asian half-width chars before flagging UI_OVERFLOW (0 disables)." },
                     maxLineWidthPx = new { type = "integer", description = "Maximum display width in pixels before flagging UI_OVERFLOW_PX (0 disables)." },
                     checkUnresolvedPlaceholders = new { type = "boolean", description = "Flag unresolved %...% placeholders in runtime output (default true)." },
-                    coverageScopeFunctions = new { type = "array", items = new { type = "string" }, description = "Optional list of function names to scope the coverage denominator." }
+                    coverageScopeFunctions = new { type = "array", items = new { type = "string" }, description = "Optional list of function names to scope the coverage denominator." },
+                    overlayPath = new { type = "string", description = "Optional path to overlay.json to verify non-destructive runtime translation overlay in headless Emuera." }
                 },
                 required = new[] { "gameDir" }
             }

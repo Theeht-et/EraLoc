@@ -313,7 +313,7 @@ public sealed partial class HeadlessRuntimeSession : IDisposable
     private bool _initialized;
     private string? _gameDirectory;
 
-    public bool Initialize(string gameDirectory)
+    public bool Initialize(string gameDirectory, Func<string, string>? overlayTranslator = null)
     {
         if (string.IsNullOrWhiteSpace(gameDirectory) || !Directory.Exists(gameDirectory))
             throw new DirectoryNotFoundException($"Game directory not found: {gameDirectory}");
@@ -347,13 +347,16 @@ public sealed partial class HeadlessRuntimeSession : IDisposable
 
             _console?.Dispose();
             _console = new HeadlessRuntimeConsole();
-            ParserMediator.Initialize(_console);
+            IConsoleOutput activeConsole = overlayTranslator != null
+                ? new OverlayConsoleOutput(_console, overlayTranslator)
+                : _console;
+            ParserMediator.Initialize(activeConsole);
             Preload.Clear();
             Preload.Load(Program.ErbDir).GetAwaiter().GetResult();
             Preload.Load(Program.CsvDir).GetAwaiter().GetResult();
 
-            GlobalStatic.Console = _console;
-            _process = new EProcess(_console);
+            GlobalStatic.Console = activeConsole;
+            _process = new EProcess(activeConsole);
             GlobalStatic.Process = _process;
 
             _initialized = _process.Initialize(null).GetAwaiter().GetResult();

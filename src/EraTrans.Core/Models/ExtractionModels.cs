@@ -33,11 +33,31 @@ public sealed record ExtractionDiagnostics(
     int BlockedCallArgCount,
     IReadOnlyList<UnresolvedCallStat> TopUnresolvedCalls,
     int SafeReturnFuncCount = 0,
-    int SafeReturnTextCount = 0
+    int SafeReturnTextCount = 0,
+    int LogicKeyLockedCount = 0,
+    IReadOnlyList<string>? LogicKeyLockedSamples = null
 );
 
 public sealed record ExtractionBundle(
     IReadOnlyList<ExtractedFunction> Functions,
     IReadOnlyList<ExtractedItem> Items,
     ExtractionDiagnostics? Diagnostics = null
+);
+
+public sealed record TmCandidate(
+    string TextHash,
+    string Original,
+    string MatchedOriginal,
+    string MatchedTranslation,
+    double Similarity,
+    TextStage MatchedStage
+);
+
+public sealed record ExtractionDiffReport(
+    int AddedCount,
+    int PreservedTranslatedCount,
+    int PreservedPendingCount,
+    int ObsoleteCount,
+    int TmMatchedCount,
+    IReadOnlyList<TmCandidate> TmCandidates
 );

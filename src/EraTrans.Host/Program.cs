@@ -1,3 +1,4 @@
+using EraTrans.Core.Overlay;
 using System.Text.Json;
 using EraTrans.Core.Models;
 using EraTrans.Core.Validation;
@@ -132,7 +133,8 @@ public static class Program
                     GetArg("--game"),
                     GetArg("--cases"),
                     int.TryParse(GetArg("--max-width"), out int mw) ? mw : 0,
-                    args.Contains("--smoke")),
+                    args.Contains("--smoke"),
+                    GetArg("--overlay")),
                 "mcp" => RunMcp(GetArg("--db") ?? "eratrans.db"),
                 _ => Fail($"Unknown command: {cmd}")
             };
@@ -149,14 +151,15 @@ public static class Program
         var extractor = new AstExtractor();
         var bundle = extractor.ExtractFromGame(gameDir);
         using var store = new SqliteStore(dbPath);
-        store.SaveExtraction(bundle);
+        var diff = store.SaveExtractionWithDiff(bundle);
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             ok = true,
             dbPath,
             functionCount = bundle.Functions.Count,
             occurrenceCount = bundle.Items.Count,
-            diagnostics = bundle.Diagnostics
+            diagnostics = bundle.Diagnostics,
+            diff
         }, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
@@ -470,7 +473,7 @@ public static class Program
         return 0;
     }
 
-    private static int RunBatchCli(string? gameDir, string? casesPath, int maxWidthChars, bool smoke)
+    private static int RunBatchCli(string? gameDir, string? casesPath, int maxWidthChars, bool smoke, string? overlayPath)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         List<BatchTestCase> cases = [];
@@ -491,10 +494,19 @@ public static class Program
             cases = [new BatchTestCase("smoke_title", "SYSTEM_TITLE", Inputs: null, UseTitleFlow: true, AutoEnsureCharacter: true)];
         }
 
+        I18nOverlay? overlay = !string.IsNullOrWhiteSpace(overlayPath)
+            ? I18nOverlay.LoadFromFile(overlayPath)
+            : null;
         using var session = new HeadlessRuntimeSession();
-        session.Initialize(gameDir);
+        session.Initialize(gameDir, overlay != null ? overlay.Translate : null);
         var report = session.RunBatch(new BatchRunRequest(cases, MaxLineWidthChars: maxWidthChars));
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.FailedCases == 0, smokeMode = isSmoke, report }, AgentTranslationDefaults.JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            ok = report.FailedCases == 0,
+            smokeMode = isSmoke,
+            overlayApplied = overlay != null,
+            report
+        }, AgentTranslationDefaults.JsonOpts));
         return report.FailedCases == 0 ? 0 : 2;
     }
 

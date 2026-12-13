@@ -203,7 +203,15 @@ public sealed partial class AstExtractor
             int safeCallArgCount = 0;
             int blockedCallArgCount = 0;
             int safeReturnTextCount = 0;
+            int logicKeyLockedCount = 0;
+            var logicKeyLockedSamples = new HashSet<string>(StringComparer.Ordinal);
             var unresolvedCalls = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            var allFilePaths = allLabels
+                .Select(l => ResolveErbFullPath(l.Position))
+                .Where(p => !string.IsNullOrEmpty(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            var logicKeyStrings = StringSafetyGraphAnalyzer.CollectLogicKeyStrings(allFilePaths.Select(GetLines));
 
             foreach (var label in allLabels)
             {
@@ -333,7 +341,9 @@ public sealed partial class AstExtractor
                                         spanEnd,
                                         dataLine.FunctionCode.ToString().ToUpperInvariant(),
                                         branchPath,
-                                        splitLarge ? currentBlock : null);
+                                        splitLarge ? currentBlock : null,
+                                        logicKeyStrings,
+                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                                 }
                             }
                         }
@@ -353,7 +363,9 @@ public sealed partial class AstExtractor
                             spanEnd,
                             code.ToString().ToUpperInvariant(),
                             branchPath,
-                            splitLarge ? currentBlock : null);
+                            splitLarge ? currentBlock : null,
+                                        logicKeyStrings,
+                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                     }
                     else if (HtmlPrintCodes.Contains(code))
                     {
@@ -370,7 +382,9 @@ public sealed partial class AstExtractor
                             spanEnd,
                             code.ToString().ToUpperInvariant(),
                             branchPath,
-                            splitLarge ? currentBlock : null);
+                            splitLarge ? currentBlock : null,
+                                        logicKeyStrings,
+                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                     }
                     else if (StandardPrintCodes.Contains(code))
                     {
@@ -387,7 +401,9 @@ public sealed partial class AstExtractor
                             spanEnd,
                             code.ToString().ToUpperInvariant(),
                             branchPath,
-                            splitLarge ? currentBlock : null);
+                            splitLarge ? currentBlock : null,
+                                        logicKeyStrings,
+                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                     }
                     else if (code is FunctionCode.CALL or FunctionCode.CALLFORM or FunctionCode.TRYCALL or FunctionCode.TRYCALLFORM
                         or FunctionCode.TRYCCALL or FunctionCode.TRYCCALLFORM or FunctionCode.CALLF or FunctionCode.CALLFORMF)
@@ -419,7 +435,9 @@ public sealed partial class AstExtractor
                                         a.SpanEnd,
                                         "SAFE_CALL_ARG",
                                         branchPath,
-                                        splitLarge ? currentBlock : null);
+                                        splitLarge ? currentBlock : null,
+                                        logicKeyStrings,
+                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                                 }
                                 else if (unsafeCallMap.TryGetValue(callee, out var badIdx) && badIdx.Contains(a.ArgIndex))
                                 {
@@ -451,7 +469,9 @@ public sealed partial class AstExtractor
                                 sp.SpanEnd,
                                 sp.CommandKind,
                                 branchPath,
-                                splitLarge ? currentBlock : null);
+                                splitLarge ? currentBlock : null,
+                                        logicKeyStrings,
+                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                         }
                     }
 
@@ -468,7 +488,9 @@ public sealed partial class AstExtractor
                     .Select(kv => new UnresolvedCallStat(kv.Key, kv.Value))
                     .ToList(),
                 SafeReturnFuncCount: safeReturnFuncs.Count,
-                SafeReturnTextCount: safeReturnTextCount);
+                SafeReturnTextCount: safeReturnTextCount,
+                LogicKeyLockedCount: logicKeyLockedCount,
+                LogicKeyLockedSamples: logicKeyLockedSamples.Take(10).ToList());
         });
 
         diagnostics = localDiag;
@@ -747,13 +769,18 @@ public sealed partial class AstExtractor
         int spanEnd,
         string commandKind,
         IReadOnlyList<string> branchPath,
-        string? blockLabel)
+        string? blockLabel,
+        HashSet<string>? logicKeyStrings = null,
+        Action<string>? onLogicKeyLocked = null)
     {
         if (string.IsNullOrEmpty(payload) || !EraTextUtils.JapaneseCharRegex().IsMatch(payload))
             return;
 
         bool isNoise = IsNoiseOrAsciiArt(payload);
-        TextStage stage = isNoise ? TextStage.Ignored : TextStage.Pending;
+        bool isLogicKey = !isNoise && logicKeyStrings != null && logicKeyStrings.Contains(payload);
+        if (isLogicKey)
+            onLogicKeyLocked?.Invoke(payload);
+        TextStage stage = (isNoise || isLogicKey) ? TextStage.Ignored : TextStage.Pending;
         TranslationTier itemTier = isNoise ? TranslationTier.L0_DeadOrNoise : ftier;
 
         outItems.Add(new ExtractedItem(
@@ -817,6 +844,8 @@ public sealed partial class AstExtractor
             }
         }
 
+        var logicKeyStrings = StringSafetyGraphAnalyzer.CollectLogicKeyStrings(
+            funcDefs.Values.Select(v => v.Lines.Select(x => x.Line).ToArray()));
         var reachable = ComputeReachableFunctions(funcDefs.Keys, callEdges);
         var skeletonDepths = ComputeSkeletonDepths(funcDefs.Keys, callEdges);
 
@@ -898,7 +927,8 @@ public sealed partial class AstExtractor
                     spanEnd,
                     cmd,
                     branchPath,
-                    splitLarge ? currentBlock : null);
+                    splitLarge ? currentBlock : null,
+                    logicKeyStrings);
             }
         }
     }
