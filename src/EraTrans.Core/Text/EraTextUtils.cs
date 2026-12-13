@@ -151,6 +151,16 @@ public static partial class EraTextUtils
         return tokens;
     }
 
+    public static readonly IReadOnlySet<string> CoreIdentifierCsvTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "ABL", "TALENT", "MARK", "EXP", "PALAM", "BASE", "MAXBASE",
+        "JUEL", "SOURCE", "EQUIP", "TEQUIP", "STAIN", "ITEM",
+        "FLAG", "CFLAG", "TFLAG", "TCVAR", "EX", "RELATION", "CSTR"
+    };
+
+    public static bool IsCoreIdentifierCsvTable(string? tableOrFileStem) =>
+        !string.IsNullOrWhiteSpace(tableOrFileStem) && CoreIdentifierCsvTables.Contains(tableOrFileStem.Trim());
+
     public const int CoreSkeletonMaxDepth = 2;
 
     public static TranslationTier ClassifyTier(string relFile, bool isReachable, int? skeletonDepth = null)
