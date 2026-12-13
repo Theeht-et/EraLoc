@@ -1,4 +1,4 @@
-# EraLoc
+# EraLoc（AI-Agent Native ERA Localization）
 
 面向 Emuera / ERA 游戏的本地化工具，同时支持命令行与 AI Agent（MCP）调用，基于 .NET 10 + SQLite + `Emuera.Core` AST 构建。
 
