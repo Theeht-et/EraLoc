@@ -304,16 +304,7 @@ public sealed partial class AstExtractor
                 LogicalLine? cur = label.NextLine;
                 while (cur != null && cur is not NullLine && cur is not FunctionLabelLine)
                 {
-                    if (cur is InstructionLine instr || instr.Position == null)
-                    {
-                        if (cur is not InstructionLine ii || ii.Position == null)
-                        {
-                            cur = cur.NextLine;
-                            continue;
-                        }
-                        instr = ii;
-                    }
-                    else
+                    if (cur is not InstructionLine instr || instr.Position == null)
                     {
                         cur = cur.NextLine;
                         continue;

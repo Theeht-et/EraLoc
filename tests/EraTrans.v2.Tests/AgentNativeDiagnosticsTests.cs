@@ -468,6 +468,17 @@ public sealed class AgentNativeDiagnosticsTests
                 [IF_DEBUG]
                 @DEBUG_ONLY_FUNC
                 PRINTL デバッグ専用の日本語
+                [ELSE]
+                @NDEBUG_FALLBACK_FUNC
+                LOCALS = 非デバッグ分岐の日本語
+                [ENDIF]
+
+                [IF SOME_MACRO]
+                @MACRO_TRUE_FUNC
+                LOCALS = マクロ真の日本語
+                [ELSE]
+                @MACRO_ELSE_FUNC
+                LOCALS = マクロ偽分岐の日本語
                 [ENDIF]
                 """);
 
@@ -475,6 +486,8 @@ public sealed class AgentNativeDiagnosticsTests
             var scan = HostWorkflows.ScanUnextracted(root, dbPath);
             Assert.DoesNotContain(scan.Items, i => i.Text.Contains("スキップ内の日本語"));
             Assert.DoesNotContain(scan.Items, i => i.Text.Contains("デバッグ専用の日本語"));
+            Assert.Contains(scan.Items, i => i.Text.Contains("非デバッグ分岐の日本語"));
+            Assert.Contains(scan.Items, i => i.Text.Contains("マクロ偽分岐の日本語"));
 
             var batch = HostWorkflows.RunBatch(
                 gameDir: root,

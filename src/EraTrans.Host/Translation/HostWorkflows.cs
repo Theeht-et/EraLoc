@@ -304,7 +304,7 @@ public static class HostWorkflows
             scannedFiles++;
             string[] lines = EraTextUtils.ReadGameLines(file);
             bool inSkipBlock = false;
-            var debugStack = new Stack<bool>();
+            var debugStack = new Stack<(bool IsDisabled, bool FlipOnElse)>();
             for (int i = 0; i < lines.Length; i++)
             {
                 int lineNo = i + 1;
@@ -325,23 +325,29 @@ public static class HostWorkflows
 
                 if (rawTrim.Equals("[IF_DEBUG]", StringComparison.OrdinalIgnoreCase))
                 {
-                    debugStack.Push(true);
+                    debugStack.Push((true, true));
                     continue;
                 }
-                if (rawTrim.StartsWith("[IF ", StringComparison.OrdinalIgnoreCase) ||
-                    rawTrim.Equals("[IF_NDEBUG]", StringComparison.OrdinalIgnoreCase))
+                if (rawTrim.Equals("[IF_NDEBUG]", StringComparison.OrdinalIgnoreCase))
                 {
-                    bool parentDisabled = debugStack.Count > 0 && debugStack.Peek();
-                    debugStack.Push(parentDisabled);
+                    bool parentDisabled = debugStack.Count > 0 && debugStack.Peek().IsDisabled;
+                    debugStack.Push((parentDisabled, true));
+                    continue;
+                }
+                if (rawTrim.StartsWith("[IF ", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool parentDisabled = debugStack.Count > 0 && debugStack.Peek().IsDisabled;
+                    debugStack.Push((parentDisabled, false));
                     continue;
                 }
                 if (rawTrim.Equals("[ELSE]", StringComparison.OrdinalIgnoreCase))
                 {
                     if (debugStack.Count > 0)
                     {
-                        bool top = debugStack.Pop();
-                        bool parentDisabled = debugStack.Count > 0 && debugStack.Peek();
-                        debugStack.Push(parentDisabled || !top);
+                        var (wasDisabled, flipOnElse) = debugStack.Pop();
+                        bool parentDisabled = debugStack.Count > 0 && debugStack.Peek().IsDisabled;
+                        bool elseDisabled = flipOnElse ? (parentDisabled || !wasDisabled) : parentDisabled;
+                        debugStack.Push((elseDisabled, false));
                     }
                     continue;
                 }
@@ -351,7 +357,7 @@ public static class HostWorkflows
                         debugStack.Pop();
                     continue;
                 }
-                if (debugStack.Count > 0 && debugStack.Peek())
+                if (debugStack.Count > 0 && debugStack.Peek().IsDisabled)
                     continue;
 
                 if (extractedKeys.Contains((rel, lineNo)))
