@@ -2,7 +2,6 @@ using EraTrans.Core.Models;
 using EraTrans.Core.Text;
 using EraTrans.Core.Validation;
 using EraTrans.Emuera;
-using EraTrans.Host.Translation;
 using Xunit;
 
 namespace EraTrans.v2.Tests;
@@ -38,14 +37,14 @@ public sealed class EraHtmlAndCsvSpanTests
         string badAttrTrans = @"<button value='99' title='查看详情'>决定</button>";
         string unclosedTrans = @"<button value='10' title='查看详情'>决定";
 
-        Assert.Null(PrunedIrProtocol.LintTranslation(orig, goodTrans, "HTML_PRINT"));
+        Assert.DoesNotContain(TranslationLinter.ValidateCommit(orig, goodTrans, "HTML_PRINT"), i => i.Severity == LintSeverity.Error);
         Assert.Empty(TranslationLinter.ValidateFormat(orig, goodTrans, "HTML_PRINT"));
 
-        Assert.NotNull(PrunedIrProtocol.LintTranslation(orig, badAttrTrans, "HTML_PRINT"));
+        Assert.Contains(TranslationLinter.ValidateCommit(orig, badAttrTrans, "HTML_PRINT"), i => i.Severity == LintSeverity.Error);
         Assert.Contains(TranslationLinter.ValidateFormat(orig, badAttrTrans, "HTML_PRINT"),
             i => i.Code == "HTML_STRUCTURE_MISMATCH");
 
-        Assert.NotNull(PrunedIrProtocol.LintTranslation(orig, unclosedTrans, "HTML_PRINT"));
+        Assert.Contains(TranslationLinter.ValidateCommit(orig, unclosedTrans, "HTML_PRINT"), i => i.Severity == LintSeverity.Error);
         Assert.Contains(TranslationLinter.ValidateFormat(orig, unclosedTrans, "HTML_PRINT"),
             i => i.Code == "HTML_UNBALANCED_TAG");
     }
@@ -56,14 +55,6 @@ public sealed class EraHtmlAndCsvSpanTests
         string html = @"<button value='0' title='tooltip'><font color='#123456'>はい</font></button>";
         // 可见文本仅 "はい"（全角2字 = 4列）
         Assert.Equal(4, TranslationLinter.GetStaticDisplayWidth(html, "HTML_PRINT"));
-    }
-
-    [Fact]
-    public void PrunedIrProtocol_Does_Not_FalsePositive_Percent_In_NonForm_PrintL()
-    {
-        string orig = "確率50%で成功（100%保証なし）";
-        string trans = "50%概率成功（无100%保证）";
-        Assert.Null(PrunedIrProtocol.LintTranslation(orig, trans, "PRINTL"));
     }
 
     [Fact]

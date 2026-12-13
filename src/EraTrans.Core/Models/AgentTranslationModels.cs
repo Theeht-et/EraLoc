@@ -1,4 +1,7 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using EraTrans.Core.Validation;
 
 namespace EraTrans.Core.Models;
 
@@ -105,7 +108,8 @@ public sealed record CommitReport(
     int AcceptedCount,
     int RejectedCount,
     int PropagatedOccurrences,
-    IReadOnlyList<CommitRejection> Rejections
+    IReadOnlyList<CommitRejection> Rejections,
+    IReadOnlyList<LintIssue>? Warnings = null
 );
 
 public sealed record CommitRejection(
@@ -201,3 +205,24 @@ public sealed record EmueraBaselineDiffReport(
     int NewLevel3,
     IReadOnlyList<EmueraDiagnosticItem> NewDiagnostics
 );
+
+public static class AgentTranslationDefaults
+{
+    public const int DefaultMaxChunkChars = 4000;
+    public const int DefaultMaxChunkEntries = 80;
+    public const int DefaultLintLimit = 50;
+
+    public static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    public static readonly JsonSerializerOptions CompactJsonOpts = new()
+    {
+        WriteIndented = false,
+        PropertyNameCaseInsensitive = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+}

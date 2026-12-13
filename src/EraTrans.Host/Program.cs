@@ -1,4 +1,3 @@
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using EraTrans.Core.Models;
 using EraTrans.Core.Validation;
@@ -11,13 +10,6 @@ namespace EraTrans.Host;
 
 public static class Program
 {
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
-
     public static int Main(string[] args)
     {
         if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
@@ -42,8 +34,8 @@ public static class Program
                 "next-ir" => RunNextIr(
                     GetArg("--db") ?? "eratrans.db",
                     GetArg("--tier"),
-                    int.TryParse(GetArg("--max-chars"), out int mc2) ? mc2 : 3500,
-                    int.TryParse(GetArg("--max-entries"), out int me2) ? me2 : 80,
+                    int.TryParse(GetArg("--max-chars"), out int mc2) ? mc2 : AgentTranslationDefaults.DefaultMaxChunkChars,
+                    int.TryParse(GetArg("--max-entries"), out int me2) ? me2 : AgentTranslationDefaults.DefaultMaxChunkEntries,
                     GetArg("--map-out")),
                 "commit-ir" => RunCommitIr(
                     GetArg("--db") ?? "eratrans.db",
@@ -64,8 +56,8 @@ public static class Program
                         ?? Environment.GetEnvironmentVariable("ERATRANS_MODEL")
                         ?? Environment.GetEnvironmentVariable("OPENAI_MODEL")
                         ?? "gpt-4o-mini",
-                    maxChars: int.TryParse(GetArg("--max-chars"), out int tmc) ? tmc : 4000,
-                    maxEntries: int.TryParse(GetArg("--max-entries"), out int tme) ? tme : 40,
+                    maxChars: int.TryParse(GetArg("--max-chars"), out int tmc) ? tmc : AgentTranslationDefaults.DefaultMaxChunkChars,
+                    maxEntries: int.TryParse(GetArg("--max-entries"), out int tme) ? tme : AgentTranslationDefaults.DefaultMaxChunkEntries,
                     maxChunks: int.TryParse(GetArg("--max-chunks"), out int tmch) ? tmch : 0,
                     concurrency: int.TryParse(GetArg("--concurrency"), out int tcon) ? tcon : 1,
                     csvFirst: !args.Contains("--no-csv-first"),
@@ -118,7 +110,7 @@ public static class Program
             functionCount = bundle.Functions.Count,
             occurrenceCount = bundle.Items.Count,
             diagnostics = bundle.Diagnostics
-        }, JsonOpts));
+        }, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
 
@@ -126,7 +118,7 @@ public static class Program
     {
         using var store = new SqliteStore(dbPath);
         var stats = store.GetStats();
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, stats }, JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, stats }, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
 
@@ -141,14 +133,14 @@ public static class Program
         var payload = proto.BuildNextIr(store, tier, maxChars, maxEntries);
         if (payload is null)
         {
-            Console.WriteLine(JsonSerializer.Serialize(new { ok = true, payload = (object?)null }, JsonOpts));
+            Console.WriteLine(JsonSerializer.Serialize(new { ok = true, payload = (object?)null }, AgentTranslationDefaults.JsonOpts));
             return 0;
         }
         if (!string.IsNullOrWhiteSpace(mapOut))
         {
-            File.WriteAllText(mapOut, JsonSerializer.Serialize(payload.IdMap, JsonOpts));
+            File.WriteAllText(mapOut, JsonSerializer.Serialize(payload.IdMap, AgentTranslationDefaults.JsonOpts));
         }
-        Console.WriteLine(JsonSerializer.Serialize(payload, JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
 
@@ -164,7 +156,7 @@ public static class Program
         using var store = new SqliteStore(dbPath);
         var proto = new PrunedIrProtocol();
         var result = proto.CommitIr(store, aiJson, mapJson, allowPartial);
-        Console.WriteLine(JsonSerializer.Serialize(result, JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
         return result.Ok ? 0 : 2;
     }
 
@@ -221,7 +213,7 @@ public static class Program
             dbPath,
             model = dryRun ? null : model,
             report
-        }, JsonOpts));
+        }, AgentTranslationDefaults.JsonOpts));
         return report.StoppedDueToZeroProgress ? 2 : 0;
     }
 
@@ -229,7 +221,7 @@ public static class Program
     {
         using var store = new SqliteStore(dbPath);
         int exported = store.ExportOverlayPack(outPath);
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, outPath, exported }, JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, outPath, exported }, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
 
@@ -243,28 +235,9 @@ public static class Program
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         if (string.IsNullOrWhiteSpace(outDir)) return Fail("Missing --out <dir>");
 
-        using var store = new SqliteStore(dbPath);
-        var occurrences = store.GetWriteBackOccurrences();
-        var options = new WriteBackOptions(preserveCsvIdentifiers);
-        var report = new SourceWriteBack().ApplyToDirectory(gameDir, outDir, occurrences, options);
-
-        var lintReport = store.LintTranslations(maxIssues: 50);
-        EmueraBaselineDiffReport? verifyDiff = verify ? new EmueraVerifier().VerifyWithBaseline(outDir, gameDir) : null;
-        bool ok = lintReport.ErrorCount == 0 && (verifyDiff is null || (verifyDiff.NewLevel2 <= 0 && verifyDiff.NewLevel3 <= 0));
-        Console.WriteLine(JsonSerializer.Serialize(new
-        {
-            ok,
-            dbPath,
-            report,
-            lintReport,
-            verifyReport = verifyDiff?.Report,
-            baselineReport = verifyDiff?.Baseline,
-            newLevel1 = verifyDiff?.NewLevel1,
-            newLevel2 = verifyDiff?.NewLevel2,
-            newLevel3 = verifyDiff?.NewLevel3,
-            newDiagnostics = verifyDiff?.NewDiagnostics
-        }, JsonOpts));
-        return ok ? 0 : 2;
+        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath, preserveCsvIdentifiers, verify);
+        Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
+        return result.Ok ? 0 : 2;
     }
 
     private static int RunVerify(string? gameDir, string? baselineDir)
@@ -285,7 +258,7 @@ public static class Program
                 newLevel2 = diff.NewLevel2,
                 newLevel3 = diff.NewLevel3,
                 newDiagnostics = diff.NewDiagnostics
-            }, JsonOpts));
+            }, AgentTranslationDefaults.JsonOpts));
             return ok ? 0 : 1;
         }
 
@@ -299,7 +272,7 @@ public static class Program
             newLevel2 = (int?)null,
             newLevel3 = (int?)null,
             newDiagnostics = (IReadOnlyList<EmueraDiagnosticItem>?)null
-        }, JsonOpts));
+        }, AgentTranslationDefaults.JsonOpts));
         return report.Success ? 0 : 1;
     }
 
@@ -307,7 +280,7 @@ public static class Program
     {
         using var store = new SqliteStore(dbPath);
         var report = store.LintTranslations(maxPrintCWidth, limit);
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.ErrorCount == 0, dbPath, report }, JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.ErrorCount == 0, dbPath, report }, AgentTranslationDefaults.JsonOpts));
         return report.ErrorCount == 0 ? 0 : 2;
     }
 
@@ -315,7 +288,7 @@ public static class Program
     {
         using var store = new SqliteStore(dbPath);
         var entries = store.GetGlossaryEntries(table, onlyTranslated, limit);
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, count = entries.Count, entries }, JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, count = entries.Count, entries }, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
 
@@ -329,12 +302,12 @@ public static class Program
         else
         {
             string stdin = Console.In.ReadToEnd();
-            entries = JsonSerializer.Deserialize<List<GlossaryEntry>>(stdin, JsonOpts) ?? [];
+            entries = JsonSerializer.Deserialize<List<GlossaryEntry>>(stdin, AgentTranslationDefaults.JsonOpts) ?? [];
         }
 
         using var store = new SqliteStore(dbPath);
         int upserted = store.UpsertGlossaryEntries(entries);
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, upserted }, JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, upserted }, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
 
@@ -344,20 +317,20 @@ public static class Program
         List<BatchTestCase> cases;
         if (!string.IsNullOrWhiteSpace(casesPath))
         {
-            cases = JsonSerializer.Deserialize<List<BatchTestCase>>(File.ReadAllText(casesPath), JsonOpts) ?? [];
+            cases = JsonSerializer.Deserialize<List<BatchTestCase>>(File.ReadAllText(casesPath), AgentTranslationDefaults.JsonOpts) ?? [];
         }
         else
         {
             string stdin = Console.In.ReadToEnd();
             if (string.IsNullOrWhiteSpace(stdin))
                 return Fail("Missing --cases <file> or stdin JSON");
-            cases = JsonSerializer.Deserialize<List<BatchTestCase>>(stdin, JsonOpts) ?? [];
+            cases = JsonSerializer.Deserialize<List<BatchTestCase>>(stdin, AgentTranslationDefaults.JsonOpts) ?? [];
         }
 
         using var session = new HeadlessRuntimeSession();
         session.Initialize(gameDir);
         var report = session.RunBatch(new BatchRunRequest(cases, MaxLineWidthChars: maxWidthChars));
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.FailedCases == 0, report }, JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.FailedCases == 0, report }, AgentTranslationDefaults.JsonOpts));
         return report.FailedCases == 0 ? 0 : 2;
     }
 
@@ -370,7 +343,7 @@ public static class Program
 
     private static int Fail(string error)
     {
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = false, error }, JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = false, error }, AgentTranslationDefaults.JsonOpts));
         return 1;
     }
 
@@ -385,7 +358,7 @@ public static class Program
               commit-ir --db <path> --map <idmap.json|next-ir.json> [--in <tr.json>] [--allow-partial] Commit minimal {"id":"trans"} JSON
               translate --db <path> [--tier L1_...]  Run automated LLM batch translation with CSV-first glossary & retry
                         [--api-base <url>] [--api-key <key>] [--model <name>]
-                        [--max-chars 4000] [--max-entries 40] [--max-chunks 0]
+                        [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
               apply     --game <dir> --db <path> --out <dir>  Write translations back (preserves CSV IDs by default)

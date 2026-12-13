@@ -1,4 +1,3 @@
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using EraTrans.Core.Models;
 using EraTrans.Core.Text;
@@ -221,8 +220,8 @@ public sealed class SqliteStore : IDisposable
 
     public AgentWorkChunk? GetNextWorkChunk(
         TranslationTier tier,
-        int maxChars = 6000,
-        int maxEntries = 80,
+        int maxChars = AgentTranslationDefaults.DefaultMaxChunkChars,
+        int maxEntries = AgentTranslationDefaults.DefaultMaxChunkEntries,
         bool? csvOnly = null,
         IReadOnlySet<string>? excludeHashes = null)
     {
@@ -302,11 +301,24 @@ public sealed class SqliteStore : IDisposable
         );
     }
 
-    public CommitReport CommitTranslations(IEnumerable<AgentCommitItem> commits, bool strict = true)
+    public CommitReport CommitTranslations(
+        IEnumerable<AgentCommitItem> commits,
+        bool strict = true,
+        bool checkGlossary = true)
     {
+        var commitList = commits as IReadOnlyList<AgentCommitItem> ?? commits.ToList();
         int accepted = 0;
         int propagated = 0;
         var rejections = new List<CommitRejection>();
+        var warnings = new List<LintIssue>();
+
+        List<GlossaryHint>? glossaryHints = null;
+        if (checkGlossary && commitList.Any(c => c.Stage != TextStage.Ignored && !string.IsNullOrWhiteSpace(c.Translation)))
+        {
+            glossaryHints = GetGlossaryEntries(onlyTranslated: true, limit: 2000)
+                .Select(e => new GlossaryHint(e.Table, e.Original, e.Translation))
+                .ToList();
+        }
 
         using var tx = _conn.BeginTransaction();
         using var checkCmd = _conn.CreateCommand();
@@ -349,8 +361,13 @@ public sealed class SqliteStore : IDisposable
         var sgTr = syncGlosCmd.Parameters.Add("$tr", SqliteType.Text);
         var sgH = syncGlosCmd.Parameters.Add("$h", SqliteType.Text);
 
+        using var glosTableCmd = _conn.CreateCommand();
+        glosTableCmd.Transaction = tx;
+        glosTableCmd.CommandText = "SELECT table_name FROM glossary WHERE original = $o;";
+        var pGtO = glosTableCmd.Parameters.Add("$o", SqliteType.Text);
+
         string now = DateTime.UtcNow.ToString("O");
-        foreach (var item in commits)
+        foreach (var item in commitList)
         {
             pCheckH.Value = item.Hash;
             string? origText = null;
@@ -417,12 +434,44 @@ public sealed class SqliteStore : IDisposable
             {
                 sgTr.Value = item.Translation;
                 sgH.Value = item.Hash;
-                syncGlosCmd.ExecuteNonQuery();
+                int synced = syncGlosCmd.ExecuteNonQuery();
+                if (synced > 0 && glossaryHints is not null)
+                {
+                    pGtO.Value = origText;
+                    var tables = new List<string>();
+                    using (var gr = glosTableCmd.ExecuteReader())
+                    {
+                        while (gr.Read())
+                        {
+                            tables.Add(gr.GetString(0));
+                        }
+                    }
+                    glossaryHints.RemoveAll(h => string.Equals(h.Original, origText, StringComparison.Ordinal));
+                    foreach (var tbl in tables)
+                    {
+                        glossaryHints.Add(new GlossaryHint(tbl, origText, item.Translation));
+                    }
+                }
+            }
+
+            if (glossaryHints is { Count: > 0 }
+                && item.Stage != TextStage.Ignored
+                && !string.IsNullOrWhiteSpace(item.Translation))
+            {
+                warnings.AddRange(TranslationLinter.CheckGlossaryConsistency(
+                    origText,
+                    item.Translation,
+                    glossaryHints,
+                    cmdKind,
+                    item.Hash,
+                    string.IsNullOrEmpty(relFile) ? null : relFile,
+                    string.IsNullOrEmpty(funcName) ? null : funcName,
+                    lineNo));
             }
         }
 
         tx.Commit();
-        return new CommitReport(accepted, rejections.Count, propagated, rejections);
+        return new CommitReport(accepted, rejections.Count, propagated, rejections, warnings);
     }
 
     public HashSet<string> GetTranslatedHashes(IEnumerable<string> hashes)
@@ -483,11 +532,7 @@ public sealed class SqliteStore : IDisposable
             entryCount = globalStrings.Count,
             globalStrings
         };
-        string json = JsonSerializer.Serialize(payload, new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-        });
+        string json = JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts);
         File.WriteAllText(outPath, json);
         return globalStrings.Count;
     }

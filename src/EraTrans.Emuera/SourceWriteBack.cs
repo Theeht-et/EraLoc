@@ -1,5 +1,6 @@
 using System.Text;
 using EraTrans.Core.Models;
+using EraTrans.Core.Text;
 
 namespace EraTrans.Emuera;
 
@@ -10,11 +11,6 @@ namespace EraTrans.Emuera;
 /// </summary>
 public sealed class SourceWriteBack
 {
-    static SourceWriteBack()
-    {
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-    }
-
     public WriteBackReport ApplyToDirectory(
         string gameDir,
         string outDir,
@@ -84,7 +80,7 @@ public sealed class SourceWriteBack
                 continue;
             }
 
-            string rawText = ReadGameText(targetPath);
+            string rawText = EraTextUtils.ReadGameText(targetPath);
             string lineEnding = rawText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
             string[] lines = rawText.Replace("\r\n", "\n").Split('\n');
 
@@ -185,7 +181,8 @@ public sealed class SourceWriteBack
     }
 
     /// <summary>
-    /// 除 GameBase.csv（标题/作者等纯展示元数据）外，其余 CSV 文件均可能作为 Emuera 变量标识符被 ERB/Chara 引用。
+    /// 仅保留 EraSafetyRules.CoreIdentifierCsvTables 中的系统核心变量下标表（如 Talent/Abl/Flag 等），
+    /// 排除 CHARA* / STR / GameBase 等纯展示或角色文本 CSV。
     /// </summary>
     private static bool IsCsvIdentifierFile(string relFile)
     {
@@ -193,8 +190,8 @@ public sealed class SourceWriteBack
         if (!norm.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        string fileName = Path.GetFileName(norm);
-        return !string.Equals(fileName, "GameBase.csv", StringComparison.OrdinalIgnoreCase);
+        string fileStem = Path.GetFileNameWithoutExtension(norm);
+        return EraSafetyRules.CoreIdentifierCsvTables.Contains(fileStem);
     }
 
     private static int CopyDirectory(string srcDir, string dstDir)
@@ -217,24 +214,4 @@ public sealed class SourceWriteBack
     private static string NormalizeRelPath(string rel) =>
         rel.Replace('\\', '/').TrimStart('/');
 
-    private static string ReadGameText(string path)
-    {
-        byte[] bytes = File.ReadAllBytes(path);
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
-        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
-            return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
-        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
-            return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
-
-        try
-        {
-            var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-            return strictUtf8.GetString(bytes);
-        }
-        catch (DecoderFallbackException)
-        {
-            return Encoding.GetEncoding(932).GetString(bytes);
-        }
-    }
 }

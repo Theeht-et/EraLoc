@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -25,9 +24,7 @@ public sealed record PrunedIrPayload(
     string RelFile,
     TranslationTier Tier,
     int ItemCount,
-    int LegacyJsonChars,
     int IrChars,
-    double SavingsPercent,
     string IrPrompt,
     Dictionary<string, PrunedIrEntryMeta> IdMap
 );
@@ -58,13 +55,6 @@ public sealed record CommitIrReport(
 
 public sealed partial class PrunedIrProtocol
 {
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
-
     private static readonly HashSet<string> InlinePrintKinds = new(StringComparer.OrdinalIgnoreCase)
     {
         "PRINT", "PRINTFORM", "PRINTS", "PRINTV", "PRINTK", "PRINTD", "PRINTFORMK", "PRINTFORMD",
@@ -74,16 +64,28 @@ public sealed partial class PrunedIrProtocol
     [GeneratedRegex(@"(?:,|\b)\s*(\d+)\s*(?:,|\s*(?:LEFT|RIGHT)\s*)?(?:%|\})", RegexOptions.IgnoreCase)]
     private static partial Regex FormatWidthRegex();
 
-    public PrunedIrPayload? BuildNextIr(SqliteStore store, TranslationTier tier, int maxChars, int maxEntries)
+    public PrunedIrPayload? BuildNextIr(
+        SqliteStore store,
+        TranslationTier tier,
+        int maxChars = AgentTranslationDefaults.DefaultMaxChunkChars,
+        int maxEntries = AgentTranslationDefaults.DefaultMaxChunkEntries,
+        bool csvFirst = true)
     {
-        var chunk = store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: true)
-            ?? store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: false);
+        AgentWorkChunk? chunk = null;
+        if (csvFirst)
+        {
+            chunk = store.GetNextWorkChunk(TranslationTier.L1_CoreSkeleton, maxChars, maxEntries, csvOnly: true);
+            if (chunk is null && tier != TranslationTier.L1_CoreSkeleton)
+            {
+                chunk = store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: true);
+            }
+        }
+        chunk ??= store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: csvFirst ? false : null);
         return chunk is null ? null : BuildIrFromChunk(chunk);
     }
 
     public PrunedIrPayload BuildIrFromChunk(AgentWorkChunk chunk)
     {
-        string legacyJson = JsonSerializer.Serialize(new { ok = true, chunk }, JsonOpts);
         var sb = new StringBuilder();
 
         // 1. Mini-Glossary: only terms appearing in this chunk
@@ -202,10 +204,6 @@ public sealed partial class PrunedIrProtocol
         EmitBranchDiff(sb, prevBranch, Array.Empty<string>());
 
         string irPrompt = sb.ToString().TrimEnd();
-        double savings = legacyJson.Length > 0
-            ? Math.Round((1.0 - (double)irPrompt.Length / legacyJson.Length) * 100.0, 1)
-            : 0.0;
-
         var distinctFiles = chunk.Items
             .Select(it => string.IsNullOrWhiteSpace(it.RelFile) ? chunk.RelFile : it.RelFile)
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -228,9 +226,7 @@ public sealed partial class PrunedIrProtocol
             RelFile: summaryRelFile,
             Tier: chunk.Tier,
             ItemCount: idMap.Count,
-            LegacyJsonChars: legacyJson.Length,
             IrChars: irPrompt.Length,
-            SavingsPercent: savings,
             IrPrompt: irPrompt,
             IdMap: idMap
         );
@@ -239,18 +235,14 @@ public sealed partial class PrunedIrProtocol
     public CommitIrReport CommitIr(SqliteStore store, string aiJson, string mapJson, bool allowPartial = false)
     {
         string cleanAiJson = StripMarkdownCodeFence(aiJson);
-        var rawAiDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(cleanAiJson, JsonOpts)
+        var rawAiDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(cleanAiJson, AgentTranslationDefaults.JsonOpts)
             ?? throw new InvalidOperationException("Failed to parse AI JSON object.");
         var aiDict = new Dictionary<string, JsonElement>(rawAiDict, StringComparer.OrdinalIgnoreCase);
         var mapDict = ParseIdMap(mapJson);
 
-        var glossaryHints = store.GetGlossaryEntries(onlyTranslated: true, limit: 2000)
-            .Select(e => new GlossaryHint(e.Table, e.Original, e.Translation))
-            .ToList();
-
-        var validCommits = new List<AgentCommitItem>();
+        var pendingCommits = new List<AgentCommitItem>();
+        var idByHash = new Dictionary<string, (string Sid, PrunedIrEntryMeta Meta, string Translation)>(StringComparer.Ordinal);
         var linterIssues = new List<IrLinterIssue>();
-        var warningIssues = new List<IrLinterIssue>();
         HashSet<string>? alreadyTranslated = null;
 
         foreach (var (sid, meta) in mapDict)
@@ -271,60 +263,41 @@ public sealed partial class PrunedIrProtocol
                 ? valEl.GetString() ?? ""
                 : valEl.ToString();
 
-            var firstIssue = TranslationLinter.ValidateCommit(
-                    meta.Original,
-                    translation,
-                    meta.CommandKind,
-                    textHash: meta.Hash,
-                    relFile: meta.RelFile,
-                    funcName: meta.FuncName)
-                .FirstOrDefault(i => i.Severity == LintSeverity.Error);
-            if (firstIssue is not null)
-            {
-                linterIssues.Add(new IrLinterIssue(
-                    sid,
-                    meta.Hash,
-                    meta.Original,
-                    translation,
-                    $"{firstIssue.Code}: {firstIssue.Message}",
-                    firstIssue.RelFile,
-                    firstIssue.FuncName,
-                    firstIssue.CommandKind,
-                    firstIssue.Hint));
-                continue;
-            }
-
-            if (glossaryHints.Count > 0)
-            {
-                var glossaryWarnings = TranslationLinter.CheckGlossaryConsistency(
-                    meta.Original,
-                    translation,
-                    glossaryHints,
-                    meta.CommandKind,
-                    meta.Hash,
-                    meta.RelFile,
-                    meta.FuncName);
-                foreach (var gw in glossaryWarnings)
-                {
-                    warningIssues.Add(new IrLinterIssue(
-                        sid,
-                        meta.Hash,
-                        meta.Original,
-                        translation,
-                        $"{gw.Code}: {gw.Message}",
-                        gw.RelFile,
-                        gw.FuncName,
-                        gw.CommandKind,
-                        gw.Hint));
-                }
-            }
-
-            validCommits.Add(new AgentCommitItem(meta.Hash, translation, TextStage.Translated));
+            pendingCommits.Add(new AgentCommitItem(meta.Hash, translation, TextStage.Translated));
+            idByHash[meta.Hash] = (sid, meta, translation);
         }
 
-        CommitReport storeReport = validCommits.Count > 0
-            ? store.CommitTranslations(validCommits, strict: true)
+        CommitReport storeReport = pendingCommits.Count > 0
+            ? store.CommitTranslations(pendingCommits, strict: true, checkGlossary: true)
             : new CommitReport(0, 0, 0, []);
+
+        var warningIssues = new List<IrLinterIssue>();
+        if (storeReport.Warnings is { Count: > 0 })
+        {
+            foreach (var gw in storeReport.Warnings)
+            {
+                string sid = "";
+                string original = "";
+                string translation = "";
+                if (!string.IsNullOrEmpty(gw.TextHash) && idByHash.TryGetValue(gw.TextHash, out var info))
+                {
+                    sid = info.Sid;
+                    original = info.Meta.Original;
+                    translation = info.Translation;
+                }
+
+                warningIssues.Add(new IrLinterIssue(
+                    sid,
+                    gw.TextHash ?? "",
+                    original,
+                    translation,
+                    $"{gw.Code}: {gw.Message}",
+                    gw.RelFile,
+                    gw.FuncName,
+                    gw.CommandKind,
+                    gw.Hint));
+            }
+        }
 
         return new CommitIrReport(
             Ok: linterIssues.Count == 0 && storeReport.RejectedCount == 0,
@@ -337,13 +310,6 @@ public sealed partial class PrunedIrProtocol
             WarningCount: warningIssues.Count,
             Warnings: warningIssues
         );
-    }
-
-    public static string? LintTranslation(string original, string translation, string commandKind)
-    {
-        var firstError = TranslationLinter.ValidateCommit(original, translation, commandKind)
-            .FirstOrDefault(i => i.Severity == LintSeverity.Error);
-        return firstError is null ? null : $"{firstError.Code}: {firstError.Message}";
     }
 
     public static List<(string Id, AgentCommitItem Commit)> ParseIdTranslations(
@@ -363,7 +329,7 @@ public sealed partial class PrunedIrProtocol
         Dictionary<string, JsonElement>? rawDict;
         try
         {
-            rawDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(jsonObj, JsonOpts);
+            rawDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(jsonObj, AgentTranslationDefaults.JsonOpts);
         }
         catch (JsonException)
         {
@@ -568,12 +534,12 @@ public sealed partial class PrunedIrProtocol
             if (string.Equals(prop.Name, "idMap", StringComparison.OrdinalIgnoreCase)
                 && prop.Value.ValueKind == JsonValueKind.Object)
             {
-                return prop.Value.Deserialize<Dictionary<string, PrunedIrEntryMeta>>(JsonOpts)
+                return prop.Value.Deserialize<Dictionary<string, PrunedIrEntryMeta>>(AgentTranslationDefaults.JsonOpts)
                     ?? throw new InvalidOperationException("Failed to parse nested idMap JSON.");
             }
         }
 
-        return doc.RootElement.Deserialize<Dictionary<string, PrunedIrEntryMeta>>(JsonOpts)
+        return doc.RootElement.Deserialize<Dictionary<string, PrunedIrEntryMeta>>(AgentTranslationDefaults.JsonOpts)
             ?? throw new InvalidOperationException("Failed to parse ID map JSON.");
     }
 }

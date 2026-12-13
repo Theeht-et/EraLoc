@@ -1,4 +1,3 @@
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EraTrans.Core.Models;
@@ -12,20 +11,6 @@ namespace EraTrans.Host;
 
 public sealed class McpServer
 {
-    private static readonly JsonSerializerOptions CompactJson = new()
-    {
-        WriteIndented = false,
-        PropertyNameCaseInsensitive = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
-
-    private static readonly JsonSerializerOptions PrettyJson = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
-
     private readonly string _defaultDbPath;
 
     public McpServer(string defaultDbPath = "eratrans.db")
@@ -88,7 +73,7 @@ public sealed class McpServer
                 jsonrpc = "2.0",
                 id = idNode,
                 result
-            }, CompactJson);
+            }, AgentTranslationDefaults.CompactJsonOpts);
         }
         catch (McpMethodNotFoundException ex)
         {
@@ -127,7 +112,7 @@ public sealed class McpServer
             {
                 content = new[]
                 {
-                    new { type = "text", text = JsonSerializer.Serialize(payload, PrettyJson) }
+                    new { type = "text", text = JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts) }
                 },
                 isError = false
             };
@@ -138,7 +123,7 @@ public sealed class McpServer
             {
                 content = new[]
                 {
-                    new { type = "text", text = JsonSerializer.Serialize(new { ok = false, error = ex.Message }, PrettyJson) }
+                    new { type = "text", text = JsonSerializer.Serialize(new { ok = false, error = ex.Message }, AgentTranslationDefaults.JsonOpts) }
                 },
                 isError = true
             };
@@ -181,8 +166,8 @@ public sealed class McpServer
         var tier = Enum.TryParse<TranslationTier>(tierStr, true, out var parsed)
             ? parsed
             : TranslationTier.L1_CoreSkeleton;
-        int maxChars = args["maxChars"]?.GetValue<int>() ?? 3500;
-        int maxEntries = args["maxEntries"]?.GetValue<int>() ?? 80;
+        int maxChars = args["maxChars"]?.GetValue<int>() ?? AgentTranslationDefaults.DefaultMaxChunkChars;
+        int maxEntries = args["maxEntries"]?.GetValue<int>() ?? AgentTranslationDefaults.DefaultMaxChunkEntries;
 
         using var store = new SqliteStore(dbPath);
         var proto = new PrunedIrProtocol();
@@ -230,29 +215,7 @@ public sealed class McpServer
         bool preserveCsvIds = args["preserveCsvIdentifiers"]?.GetValue<bool>() ?? true;
         bool verify = args["verify"]?.GetValue<bool>() ?? false;
 
-        using var store = new SqliteStore(dbPath);
-        var occurrences = store.GetWriteBackOccurrences();
-        var report = new SourceWriteBack().ApplyToDirectory(
-            gameDir,
-            outDir,
-            occurrences,
-            new WriteBackOptions(preserveCsvIds));
-        var lintReport = store.LintTranslations(maxIssues: 50);
-        EmueraBaselineDiffReport? verifyDiff = verify ? new EmueraVerifier().VerifyWithBaseline(outDir, gameDir) : null;
-        bool ok = lintReport.ErrorCount == 0 && (verifyDiff is null || (verifyDiff.NewLevel2 <= 0 && verifyDiff.NewLevel3 <= 0));
-        return new
-        {
-            ok,
-            dbPath,
-            report,
-            lintReport,
-            verifyReport = verifyDiff?.Report,
-            baselineReport = verifyDiff?.Baseline,
-            newLevel1 = verifyDiff?.NewLevel1,
-            newLevel2 = verifyDiff?.NewLevel2,
-            newLevel3 = verifyDiff?.NewLevel3,
-            newDiagnostics = verifyDiff?.NewDiagnostics
-        };
+        return ApplyWorkflow.Execute(gameDir, outDir, dbPath, preserveCsvIds, verify);
     }
 
     private object CallVerify(JsonObject args)
@@ -318,7 +281,7 @@ public sealed class McpServer
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
         var entriesNode = args["entries"]
             ?? throw new ArgumentException("Missing required argument: entries");
-        var entries = JsonSerializer.Deserialize<List<GlossaryEntry>>(entriesNode.ToJsonString(), PrettyJson) ?? [];
+        var entries = JsonSerializer.Deserialize<List<GlossaryEntry>>(entriesNode.ToJsonString(), AgentTranslationDefaults.JsonOpts) ?? [];
 
         using var store = new SqliteStore(dbPath);
         int upserted = store.UpsertGlossaryEntries(entries);
@@ -339,7 +302,7 @@ public sealed class McpServer
         if (args["cases"] is not JsonNode casesNode)
             throw new ArgumentException("Missing required argument: cases");
 
-        var cases = JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), PrettyJson) ?? [];
+        var cases = JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), AgentTranslationDefaults.JsonOpts) ?? [];
 
         using var session = new HeadlessRuntimeSession();
         session.Initialize(gameDir);
@@ -359,7 +322,7 @@ public sealed class McpServer
             jsonrpc = "2.0",
             id,
             error = new { code, message }
-        }, CompactJson);
+        }, AgentTranslationDefaults.CompactJsonOpts);
 
     private static object[] GetToolDefinitions() =>
     [
@@ -402,7 +365,7 @@ public sealed class McpServer
                 {
                     dbPath = new { type = "string", description = "Optional path to eratrans.db." },
                     tier = new { type = "string", description = "TranslationTier (L1_CoreSkeleton, L2_ReachableGameplay, L3_BulkContentAndKojo)." },
-                    maxChars = new { type = "integer", description = "Maximum Japanese characters per chunk (default 3500)." },
+                    maxChars = new { type = "integer", description = "Maximum Japanese characters per chunk (default 4000)." },
                     maxEntries = new { type = "integer", description = "Maximum unique entries per chunk (default 80)." }
                 }
             }
@@ -410,7 +373,7 @@ public sealed class McpServer
         new
         {
             name = "eratrans_commit_ir",
-            description = "Commit Pruned-IR translations ({\"2A\": \"...\"}) using the IdMap returned by eratrans_next_ir, running Emuera Linter (placeholders, \\@...\\@ balance, HTML_PRINT attributes) before SQLite strict commit.",
+            description = "Commit Pruned-IR translations ({\"2A\": \"...\"}) using the IdMap returned by eratrans_next_ir, running Emuera Linter (placeholders, \\@...\\@ balance, HTML_PRINT attributes) and glossary consistency checks during SQLite strict commit.",
             inputSchema = new
             {
                 type = "object",

@@ -34,6 +34,9 @@ public sealed class TranslationLinterTests
         var unclosedTernary = TranslationLinter.ValidateFormat(@"\@TALENT:恋慕?好き#嫌い\@", @"\@TALENT:恋慕?喜欢#讨厌", "PRINTFORML");
         Assert.Contains(unclosedTernary, i => i.Code == "UNCLOSED_TERNARY" && i.Severity == LintSeverity.Error);
 
+        var droppedTernary = TranslationLinter.ValidateFormat(@"\@FLAG:0?はい#いいえ\@", "是", "PRINTFORML");
+        Assert.Contains(droppedTernary, i => i.Code == "UNCLOSED_TERNARY" && i.Severity == LintSeverity.Error);
+
         // 非 FORM 的普通 PRINTL 中包含字面量 % 应放行
         var literalPct = TranslationLinter.ValidateFormat("確率50%", "概率50%", "PRINTL");
         Assert.Empty(literalPct);

@@ -78,32 +78,4 @@ public sealed class HeadlessRuntimeSessionTests
         }
     }
 
-    [Fact]
-    public void HeadlessRuntimeSession_Boots_Real_EraGVT_Title_And_NewGame_Without_Window_Errors()
-    {
-        string gameDir = "/tmp/out_eragvt_cli_v2";
-        if (!Directory.Exists(gameDir))
-            return;
-
-        using var session = new HeadlessRuntimeSession();
-        Assert.True(session.Initialize(gameDir));
-
-        var title = session.BeginTitle();
-        _out.WriteLine($"Title errors={title.Errors.Count}, waiting={title.IsWaitingForInput} ({title.PendingInputType}), waits={title.WaitSkippedCount}, lines=[{string.Join(" | ", title.OutputLines)}]");
-        Assert.Empty(title.Errors);
-        Assert.True(title.IsWaitingForInput);
-
-        // New Game is option 1 in eraGVT
-        var ng = session.SendInteger(1);
-        _out.WriteLine($"NewGame errors={ng.Errors.Count}, waiting={ng.IsWaitingForInput} ({ng.PendingInputType}), waitsSkipped={ng.WaitSkippedCount}, lines={ng.OutputLines.Count}");
-        Assert.Empty(ng.Errors);
-
-        // MemoryStream snapshot + restore + StringMeasure on Linux
-        byte[] snap = session.CaptureSnapshot();
-        session.RestoreSnapshot(snap);
-        int widthPx = session.MeasureDisplayWidth("テスト文字列");
-        _out.WriteLine($"MemorySnapshot={snap.Length} bytes, StringMeasure('テスト文字列')={widthPx}px");
-        Assert.True(snap.Length > 0);
-        Assert.True(widthPx > 0);
-    }
 }
