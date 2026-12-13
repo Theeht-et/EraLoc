@@ -149,7 +149,8 @@ public static class HostWorkflows
         int maxLineWidthPx = 0,
         bool checkUnresolvedPlaceholders = true,
         IReadOnlyList<string>? coverageScopeFunctions = null,
-        bool includeOutputPreview = false)
+        bool includeOutputPreview = false,
+        bool detectResidualJapanese = false)
     {
         var effectiveCases = cases?.ToList() ?? [];
         bool isSmoke = smoke || effectiveCases.Count == 0;
@@ -177,7 +178,8 @@ public static class HostWorkflows
             MaxLineWidthPx: maxLineWidthPx,
             CheckUnresolvedPlaceholders: checkUnresolvedPlaceholders,
             CoverageScopeFunctions: coverageScopeFunctions,
-            IncludeOutputPreview: includeOutputPreview));
+            IncludeOutputPreview: includeOutputPreview,
+            DetectResidualJapanese: detectResidualJapanese));
 
         return new RunBatchWorkflowResult(
             Ok: report.FailedCases == 0,
@@ -301,13 +303,66 @@ public static class HostWorkflows
 
             scannedFiles++;
             string[] lines = EraTextUtils.ReadGameLines(file);
+            bool inSkipBlock = false;
+            var debugStack = new Stack<(bool IsDisabled, bool FlipOnElse)>();
             for (int i = 0; i < lines.Length; i++)
             {
                 int lineNo = i + 1;
+                string raw = lines[i];
+                string rawTrim = raw.Trim();
+                if (rawTrim.Equals("[SKIPSTART]", StringComparison.OrdinalIgnoreCase))
+                {
+                    inSkipBlock = true;
+                    continue;
+                }
+                if (rawTrim.Equals("[SKIPEND]", StringComparison.OrdinalIgnoreCase))
+                {
+                    inSkipBlock = false;
+                    continue;
+                }
+                if (inSkipBlock)
+                    continue;
+
+                if (rawTrim.Equals("[IF_DEBUG]", StringComparison.OrdinalIgnoreCase))
+                {
+                    debugStack.Push((true, true));
+                    continue;
+                }
+                if (rawTrim.Equals("[IF_NDEBUG]", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool parentDisabled = debugStack.Count > 0 && debugStack.Peek().IsDisabled;
+                    debugStack.Push((parentDisabled, true));
+                    continue;
+                }
+                if (rawTrim.StartsWith("[IF ", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool parentDisabled = debugStack.Count > 0 && debugStack.Peek().IsDisabled;
+                    debugStack.Push((parentDisabled, false));
+                    continue;
+                }
+                if (rawTrim.Equals("[ELSE]", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (debugStack.Count > 0)
+                    {
+                        var (wasDisabled, flipOnElse) = debugStack.Pop();
+                        bool parentDisabled = debugStack.Count > 0 && debugStack.Peek().IsDisabled;
+                        bool elseDisabled = flipOnElse ? (parentDisabled || !wasDisabled) : parentDisabled;
+                        debugStack.Push((elseDisabled, false));
+                    }
+                    continue;
+                }
+                if (rawTrim.Equals("[ENDIF]", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (debugStack.Count > 0)
+                        debugStack.Pop();
+                    continue;
+                }
+                if (debugStack.Count > 0 && debugStack.Peek().IsDisabled)
+                    continue;
+
                 if (extractedKeys.Contains((rel, lineNo)))
                     continue;
 
-                string raw = lines[i];
                 string code = EraLineSpanScanner.StripInlineComment(raw).Trim();
                 if (string.IsNullOrEmpty(code))
                 {

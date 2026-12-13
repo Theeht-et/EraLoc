@@ -383,6 +383,7 @@ public sealed partial class McpServer
             : [];
         string? overlayPath = args["overlayPath"]?.GetValue<string>();
         bool includeOutputPreview = args["includeOutputPreview"]?.GetValue<bool>() ?? false;
+        bool detectResidualJapanese = args["detectResidualJapanese"]?.GetValue<bool>() ?? false;
 
         return HostWorkflows.RunBatch(
             gameDir: gameDir,
@@ -393,7 +394,8 @@ public sealed partial class McpServer
             maxLineWidthPx: maxLineWidthPx,
             checkUnresolvedPlaceholders: checkPlaceholders,
             coverageScopeFunctions: scopeFunctions,
-            includeOutputPreview: includeOutputPreview);
+            includeOutputPreview: includeOutputPreview,
+            detectResidualJapanese: detectResidualJapanese);
     }
 
     private object CallReadSource(JsonObject args)

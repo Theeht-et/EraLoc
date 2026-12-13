@@ -31,7 +31,8 @@ public sealed record BatchRunRequest(
     int MaxLineWidthPx = 0,
     bool CheckUnresolvedPlaceholders = true,
     IReadOnlyList<string>? CoverageScopeFunctions = null,
-    bool IncludeOutputPreview = false
+    bool IncludeOutputPreview = false,
+    bool DetectResidualJapanese = false
 );
 
 public sealed record BatchIssue(
@@ -63,7 +64,8 @@ public sealed record BatchCaseOutput(
     string FuncName,
     IReadOnlyList<string> OutputLines,
     int TotalOutputLines,
-    int ResidualJapaneseCount
+    int ResidualJapaneseCount,
+    IReadOnlyList<string>? ResidualJapaneseLines = null
 );
 
 public sealed record BatchRunReport(
@@ -335,15 +337,36 @@ public sealed partial class HeadlessRuntimeSession
                                 }
                             }
                         }
+                        List<string>? residualLines = null;
+                        if (request.DetectResidualJapanese || caseOutputs != null)
+                        {
+                            residualLines = step.OutputLines
+                                .Select(l => StripHtmlForDisplayMeasure(l).Trim())
+                                .Where(clean => !string.IsNullOrEmpty(clean) && JapaneseCharRegex.IsMatch(clean))
+                                .Distinct(StringComparer.Ordinal)
+                                .ToList();
+
+                            if (request.DetectResidualJapanese)
+                            {
+                                foreach (string rLine in residualLines.Take(20))
+                                {
+                                    issues.Add(new BatchIssue(
+                                        "RESIDUAL_JAPANESE",
+                                        $"Untranslated Japanese text rendered at runtime: {rLine}",
+                                        rLine));
+                                }
+                            }
+                        }
+
                         if (caseOutputs != null)
                         {
-                            int residualJp = step.OutputLines.Count(l => JapaneseCharRegex.IsMatch(StripHtmlForDisplayMeasure(l)));
                             caseOutputs.Add(new BatchCaseOutput(
                                 CaseId: caseId,
                                 FuncName: tc.FuncName,
                                 OutputLines: step.OutputLines.Take(40).ToList(),
                                 TotalOutputLines: step.OutputLines.Count,
-                                ResidualJapaneseCount: residualJp));
+                                ResidualJapaneseCount: residualLines?.Count ?? 0,
+                                ResidualJapaneseLines: residualLines?.Take(40).ToList()));
                         }
                     }
                     catch (Exception ex)

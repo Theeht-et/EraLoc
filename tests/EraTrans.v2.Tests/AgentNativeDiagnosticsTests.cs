@@ -263,6 +263,7 @@ public sealed class AgentNativeDiagnosticsTests
                 @SYSTEM_TITLE
                 CALL ASK_MULTI("はい", "いいえ")
                 CALL COLOR_PRINT("左", "赤い文字", "0xFF0000", "青い文字", "0x0000FF")
+                CALL UNRESOLVED_UI("未解析UI", "内部オプション")
                 CALL FUCK("対象", "内部処理文字列")
                 WAIT
                 QUIT
@@ -295,12 +296,16 @@ public sealed class AgentNativeDiagnosticsTests
 
             var server = new McpServer(dbPath);
 
-            // Initial extraction: ASK_MULTI (IF check), COLOR_PRINT (unresolved/partial), FUCK (internal logic)
+            // Initial extraction: AST-native engine extracts ASK_MULTI & COLOR_PRINT automatically; UNRESOLVED_UI & FUCK await rules
             var init1 = CallTool(server, 1, "eraloc_init", new { gameDir = root, dbPath });
             Assert.True(init1["ok"]!.GetValue<bool>());
 
-            var qBefore = CallTool(server, 2, "eraloc_query_texts", new { dbPath, search = "はい" });
-            Assert.Equal(0, qBefore["totalMatched"]!.GetValue<int>());
+            var qAskBefore = CallTool(server, 2, "eraloc_query_texts", new { dbPath, search = "はい" });
+            Assert.Equal(1, qAskBefore["totalMatched"]!.GetValue<int>());
+            var qColorBefore = CallTool(server, 20, "eraloc_query_texts", new { dbPath, search = "赤い文字" });
+            Assert.Equal(1, qColorBefore["totalMatched"]!.GetValue<int>());
+            var qUnresBefore = CallTool(server, 21, "eraloc_query_texts", new { dbPath, search = "未解析UI" });
+            Assert.Equal(0, qUnresBefore["totalMatched"]!.GetValue<int>());
 
             // Agent inspects definitions via eraloc_read_source and configures CALL rules
             var setResp = CallTool(server, 3, "eraloc_set_call_rules", new
@@ -309,7 +314,7 @@ public sealed class AgentNativeDiagnosticsTests
                 gameDir = root,
                 rules = new object[]
                 {
-                    new { funcName = "ASK_MULTI", mode = "Allow", note = "Menu button labels" },
+                    new { funcName = "UNRESOLVED_UI", mode = "Allow", argIndices = new[] { 0 }, note = "Arg 0 is UI text; arg 1 is option" },
                     new { funcName = "COLOR_PRINT", mode = "Allow", argIndices = new[] { 1, 3 }, note = "Odd args are colored display text; arg 0 is alignment option" },
                     new { funcName = "FUCK", mode = "Block", note = "Internal logic parameters" }
                 }
@@ -320,8 +325,10 @@ public sealed class AgentNativeDiagnosticsTests
             Assert.Equal(3, setResp["rules"]!.AsArray().Count);
 
             // ASK_MULTI args extracted
-            var qAsk = CallTool(server, 4, "eraloc_query_texts", new { dbPath, search = "はい" });
-            Assert.Equal(1, qAsk["totalMatched"]!.GetValue<int>());
+            var qUnres = CallTool(server, 4, "eraloc_query_texts", new { dbPath, search = "未解析UI" });
+            Assert.Equal(1, qUnres["totalMatched"]!.GetValue<int>());
+            var qUnresOpt = CallTool(server, 40, "eraloc_query_texts", new { dbPath, search = "内部オプション" });
+            Assert.Equal(0, qUnresOpt["totalMatched"]!.GetValue<int>());
 
             // COLOR_PRINT odd args extracted, arg 0 ("左") NOT extracted
             var qColorText = CallTool(server, 5, "eraloc_query_texts", new { dbPath, search = "赤い文字" });
@@ -357,6 +364,146 @@ public sealed class AgentNativeDiagnosticsTests
         var resp = JsonNode.Parse(server.ProcessLine(req)!)!;
         Assert.False(resp["result"]!["isError"]!.GetValue<bool>());
         return JsonNode.Parse(resp["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+    }
+
+
+    [Fact]
+    public void AstNativeEngine_Extracts_TitleLabels_ColorPrint_AskMulti31_And_FoldedPrintButton()
+    {
+        string root = CreateTempDir("eraloc_ast_native_");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "CSV"));
+            Directory.CreateDirectory(Path.Combine(root, "ERB"));
+            File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "コード,1\nタイトル,テスト\n");
+            File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                PRINTBUTTON " " * 23 + "20XX年　『人理継続保障機関』カルデア" + " " * 23 , "0"
+                CALL TITLE_LABEL_START("ようこそ、eraFGO Kplusへ")
+                CALL TITLE_CATEGORY_GENERAL("友好設定について")
+                CALL COLOR_PRINT("L", "カラー出力テキスト", 0xFF0000)
+                CALL ASK_MULTI("選択肢1", "選択肢2", "選択肢3", "選択肢4", "選択肢5", "選択肢6", "選択肢7", "選択肢8", "選択肢9", "選択肢10")
+                WAIT
+                QUIT
+
+                @TITLE_LABEL_START(ARGS:0, ARG:1, ARGS:2, ARGS:3)
+                ;ここに画像のパターン
+                IF ARGS:2 == "桜"
+                    PRINTL 桜
+                ENDIF
+                IF ARG:1
+                    PRINTFORM %ARGS:0%
+                ELSE
+                    PRINTFORM %ARGS:0%
+                    IF ARGS:3 != ""
+                        PRINTFORML  %ARGS:3%
+                    ENDIF
+                ENDIF
+                RETURN 0
+
+                @TITLE_CATEGORY_GENERAL(ARGS:0, ARG:1)
+                LOCALS:0 = ◇%ARGS:0%◇
+                PRINTFORM %LOCALS:0, ARG:1, LEFT%
+                RETURN 0
+
+                @COLOR_PRINT(オプション = "", テキスト:0, カラー:0, テキスト:1, カラー:1)
+                #DIMS DYNAMIC テキスト, 10
+                #DIM DYNAMIC カラー, 10
+                #DIMS DYNAMIC オプション
+                FOR LOCAL, 0, VARSIZE("テキスト")
+                    SIF テキスト:LOCAL == ""
+                        BREAK
+                    PRINTFORM %テキスト:LOCAL%
+                NEXT
+                RETURN
+
+                @ASK_MULTI(ARGS:0, ARGS:1, ARGS:2, ARGS:3, ARGS:4, ARGS:5, ARGS:6, ARGS:7, ARGS:8, ARGS:9, ARGS:10)
+                FOR LOCAL:0, 0, 11
+                    PRINTBUTTON @"{LOCAL:0, 2, RIGHT}[%ARGS:(LOCAL:0)%]", LOCAL:0
+                NEXT
+                RETURN
+                """);
+
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            var originals = bundle.Items.Select(i => i.Original).ToHashSet(StringComparer.Ordinal);
+            Assert.Contains("20XX年　『人理継続保障機関』カルデア", originals);
+            Assert.Contains("ようこそ、eraFGO Kplusへ", originals);
+            Assert.Contains("友好設定について", originals);
+            Assert.Contains("カラー出力テキスト", originals);
+            Assert.Contains("選択肢1", originals);
+            Assert.Contains("選択肢9", originals);
+            Assert.Contains("選択肢10", originals);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RuntimeProbe_DetectsResidualJapanese_And_ScanUnextracted_SkipsPreprocessorDisabledBlocks()
+    {
+        string root = CreateTempDir("eraloc_probe_skip_");
+        string dbPath = Path.Combine(root, "eraloc.db");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "CSV"));
+            Directory.CreateDirectory(Path.Combine(root, "ERB"));
+            File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "コード,1\nタイトル,テスト\n");
+            File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                CALLFORM DYNAMIC_%"SHOW"%_LINE
+                WAIT
+                QUIT
+
+                @DYNAMIC_SHOW_LINE
+                PRINTL 未翻訳の動的テキスト
+                RETURN
+
+                [SKIPSTART]
+                @DISABLED_BY_SKIP
+                PRINTL スキップ内の日本語
+                [SKIPEND]
+
+                [IF_DEBUG]
+                @DEBUG_ONLY_FUNC
+                PRINTL デバッグ専用の日本語
+                [ELSE]
+                @NDEBUG_FALLBACK_FUNC
+                LOCALS = 非デバッグ分岐の日本語
+                [ENDIF]
+
+                [IF SOME_MACRO]
+                @MACRO_TRUE_FUNC
+                LOCALS = マクロ真の日本語
+                [ELSE]
+                @MACRO_ELSE_FUNC
+                LOCALS = マクロ偽分岐の日本語
+                [ENDIF]
+                """);
+
+            HostWorkflows.Init(root, dbPath);
+            var scan = HostWorkflows.ScanUnextracted(root, dbPath);
+            Assert.DoesNotContain(scan.Items, i => i.Text.Contains("スキップ内の日本語"));
+            Assert.DoesNotContain(scan.Items, i => i.Text.Contains("デバッグ専用の日本語"));
+            Assert.Contains(scan.Items, i => i.Text.Contains("非デバッグ分岐の日本語"));
+            Assert.Contains(scan.Items, i => i.Text.Contains("マクロ偽分岐の日本語"));
+
+            var batch = HostWorkflows.RunBatch(
+                gameDir: root,
+                cases: [new BatchTestCase("c1", "SYSTEM_TITLE", UseTitleFlow: false)],
+                includeOutputPreview: true,
+                detectResidualJapanese: true);
+            Assert.False(batch.Ok);
+            var failure = Assert.Single(batch.Report.Failures);
+            Assert.Contains(failure.Issues, i => i.Code == "RESIDUAL_JAPANESE" && i.LineText!.Contains("未翻訳の動的テキスト"));
+            Assert.NotNull(batch.Report.CaseOutputs);
+            Assert.Contains("未翻訳の動的テキスト", batch.Report.CaseOutputs[0].ResidualJapaneseLines!);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     private static string CreateTempDir(string prefix)

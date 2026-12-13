@@ -6,7 +6,7 @@ using Xunit;
 
 namespace EraTrans.v2.Tests;
 
-public sealed class SafeReturnAnalyzerTests
+public sealed class AstReturnDataflowTests
 {
     [Fact]
     public void SafeDisplayFunctions_ExtractReturnfAndLocalStrings_WriteBackAndPassVerifier()

@@ -133,7 +133,8 @@ public static class Program
                     int.TryParse(GetArg("--max-width"), out int mw) ? mw : 0,
                     args.Contains("--smoke"),
                     GetArg("--overlay"),
-                    args.Contains("--preview")),
+                    args.Contains("--preview"),
+                    args.Contains("--detect-residual-japanese")),
                 "read-source" => RunReadSourceCli(
                     GetArg("--game"),
                     GetArg("--file"),
@@ -450,7 +451,7 @@ public static class Program
         return 0;
     }
 
-    private static int RunBatchCli(string? gameDir, string? casesPath, int maxWidthChars, bool smoke, string? overlayPath, bool includePreview)
+    private static int RunBatchCli(string? gameDir, string? casesPath, int maxWidthChars, bool smoke, string? overlayPath, bool includePreview, bool detectResidualJapanese)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         List<BatchTestCase> cases = [];
@@ -471,7 +472,8 @@ public static class Program
             smoke: smoke,
             overlayPath: overlayPath,
             maxLineWidthChars: maxWidthChars,
-            includeOutputPreview: includePreview);
+            includeOutputPreview: includePreview,
+            detectResidualJapanese: detectResidualJapanese);
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             ok = result.Ok,
@@ -563,7 +565,7 @@ public static class Program
               lint      --db <path> [--max-printc-width 28] [--limit 200]  Run static format & width lint
               glossary-list --db <path> [--table T] [--translated-only]  List glossary terms
               glossary-set  --db <path> [--table T --original O --translation X]  Upsert glossary terms
-              run-batch   --game <dir> [--smoke] [--cases f.json] [--max-width N] [--preview]  Run headless batch/smoke test
+              run-batch   --game <dir> [--smoke] [--cases f.json] [--max-width N] [--preview] [--detect-residual-japanese]  Run headless batch/smoke test
               read-source --game <dir> --file <relFile> [--line N] [--context 15]  Read raw ERB/CSV source lines
               scan-unextracted --game <dir> [--db <path>] [--file-prefix P] [--category C]  Find unextracted Japanese ERB lines
               diagnostics --db <path> [--include-l0] [--search Q]  Inspect extraction diagnostics & ignored/L0 items

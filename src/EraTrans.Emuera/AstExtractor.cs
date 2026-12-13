@@ -3,6 +3,8 @@ using System.Text.RegularExpressions;
 using EraTrans.Core.Models;
 using EraTrans.Core.Text;
 using MinorShift.Emuera.Analysis;
+using MinorShift.Emuera.Headless;
+using MinorShift.Emuera.Runtime.Script.Statements.Variable;
 using MinorShift.Emuera.Runtime.Script.Data;
 using MinorShift.Emuera.Runtime.Script.Statements;
 using MinorShift.Emuera.Runtime.Script.Statements.Expression;
@@ -22,9 +24,13 @@ public sealed partial class AstExtractor
 
     private static readonly string[] EntryPrefixes = ["EVENT", "COM", "ABLUP", "SHOW_", "USER", "SYSTEM_"];
 
-    private static readonly HashSet<string> CoreSkeletonRoots = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> OpeningSkeletonRoots = new(StringComparer.OrdinalIgnoreCase)
     {
-        "SYSTEM_TITLE", "TITLE_LOADGAME", "EVENTFIRST", "EVENTLOAD",
+        "SYSTEM_TITLE", "TITLE_LOADGAME", "EVENTFIRST", "EVENTLOAD"
+    };
+
+    private static readonly HashSet<string> ShopLoopSkeletonRoots = new(StringComparer.OrdinalIgnoreCase)
+    {
         "SHOW_SHOP", "USERSHOP", "SHOW_USERCOM", "USERCOM", "SYSTEM_AUTOSAVE"
     };
 
@@ -221,10 +227,11 @@ public sealed partial class AstExtractor
             var callEdges = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             var dynamicCallPrefixes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
 
-            var (safeCallMap, unsafeCallMap, formalParamNames) = SafeCallAnalyzer.Analyze(
-                allLabels, GetRawLine, StandardPrintCodes, HtmlPrintCodes, PrintButtonCodes);
-            var safeReturnFuncs = SafeReturnAnalyzer.AnalyzeSafeDisplayReturnFunctions(
-                allLabels, GetRawLine, StandardPrintCodes, HtmlPrintCodes, PrintButtonCodes, DataSubLineCodes);
+            var df = AstDataflowAnalyzer.Analyze(
+                allLabels, GetRawLine, StandardPrintCodes, PrintButtonCodes, HtmlPrintCodes, DataSubLineCodes);
+            var safeCallMap = df.SafeCallMap;
+            var unsafeCallMap = df.UnsafeCallMap;
+            var formalParamNames = df.FormalParamNames;
             int safeCallArgCount = 0;
             int blockedCallArgCount = 0;
             int safeReturnTextCount = 0;
@@ -287,20 +294,8 @@ public sealed partial class AstExtractor
                 int totalLines = funcMeta[fn].LineCount;
                 bool splitLarge = totalLines > 300;
 
-                Dictionary<int, List<ReturnTextSpan>>? safeReturnByLine = null;
-                if (safeReturnFuncs.Contains(fn))
-                {
-                    safeReturnByLine = new Dictionary<int, List<ReturnTextSpan>>();
-                    foreach (var (ln, sp) in SafeReturnAnalyzer.ExtractSafeFunctionReturns(label, GetRawLine))
-                    {
-                        if (!safeReturnByLine.TryGetValue(ln, out var list))
-                        {
-                            list = [];
-                            safeReturnByLine[ln] = list;
-                        }
-                        list.Add(sp);
-                    }
-                }
+                df.SafeReturnSpans.TryGetValue(fn, out var safeReturnByLine);
+                df.SafeAssignSpans.TryGetValue(fn, out var safeAssignByLine);
 
                 var branchStack = new Stack<string>();
                 string? currentBlock = null;
@@ -376,40 +371,44 @@ public sealed partial class AstExtractor
                     else if (PrintButtonCodes.Contains(code))
                     {
                         string rawLine = GetRawLine(instr.Position);
-                        var (payload, spanStart, spanEnd) = ExtractPrintButtonPayload(instr, rawLine);
-                        AddErbItemIfTranslatable(
-                            outItems,
-                            payload,
-                            ftier,
-                            rel,
-                            fn,
-                            instr.Position.Value.LineNo,
-                            spanStart,
-                            spanEnd,
-                            code.ToString().ToUpperInvariant(),
-                            branchPath,
-                            splitLarge ? currentBlock : null,
-                                        logicKeyStrings,
-                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                        foreach (var sp in ExtractPrintButtonSpans(instr, rawLine))
+                        {
+                            AddErbItemIfTranslatable(
+                                outItems,
+                                sp.Payload,
+                                ftier,
+                                rel,
+                                fn,
+                                instr.Position.Value.LineNo,
+                                sp.SpanStart,
+                                sp.SpanEnd,
+                                sp.CommandKind,
+                                branchPath,
+                                splitLarge ? currentBlock : null,
+                                logicKeyStrings,
+                                locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                        }
                     }
                     else if (HtmlPrintCodes.Contains(code))
                     {
                         string rawLine = GetRawLine(instr.Position);
-                        var (payload, spanStart, spanEnd) = ExtractHtmlPrintPayload(instr, rawLine);
-                        AddErbItemIfTranslatable(
-                            outItems,
-                            payload,
-                            ftier,
-                            rel,
-                            fn,
-                            instr.Position.Value.LineNo,
-                            spanStart,
-                            spanEnd,
-                            code.ToString().ToUpperInvariant(),
-                            branchPath,
-                            splitLarge ? currentBlock : null,
-                                        logicKeyStrings,
-                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                        foreach (var sp in ExtractHtmlPrintSpans(instr, rawLine))
+                        {
+                            AddErbItemIfTranslatable(
+                                outItems,
+                                sp.Payload,
+                                ftier,
+                                rel,
+                                fn,
+                                instr.Position.Value.LineNo,
+                                sp.SpanStart,
+                                sp.SpanEnd,
+                                sp.CommandKind,
+                                branchPath,
+                                splitLarge ? currentBlock : null,
+                                logicKeyStrings,
+                                locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                        }
                     }
                     else if (StandardPrintCodes.Contains(code))
                     {
@@ -530,6 +529,30 @@ public sealed partial class AstExtractor
                                         locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                         }
                     }
+                    else if (safeAssignByLine != null && safeAssignByLine.TryGetValue(instr.Position.Value.LineNo, out var assignSpans))
+                    {
+                        foreach (var sp in assignSpans)
+                        {
+                            if (!EraTextUtils.JapaneseCharRegex().IsMatch(sp.Payload) || IsNoiseOrAsciiArt(sp.Payload))
+                                continue;
+                            if (sp.CommandKind == "RETURNF_LOCAL")
+                                safeReturnTextCount++;
+                            AddErbItemIfTranslatable(
+                                outItems,
+                                sp.Payload,
+                                ftier,
+                                rel,
+                                fn,
+                                instr.Position.Value.LineNo,
+                                sp.SpanStart,
+                                sp.SpanEnd,
+                                sp.CommandKind,
+                                branchPath,
+                                splitLarge ? currentBlock : null,
+                                logicKeyStrings,
+                                locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                        }
+                    }
 
                     cur = cur.NextLine;
                 }
@@ -543,7 +566,7 @@ public sealed partial class AstExtractor
                     .Take(10)
                     .Select(kv => new UnresolvedCallStat(kv.Key, kv.Value))
                     .ToList(),
-                SafeReturnFuncCount: safeReturnFuncs.Count,
+                SafeReturnFuncCount: df.SafeReturnFuncCount,
                 SafeReturnTextCount: safeReturnTextCount,
                 LogicKeyLockedCount: logicKeyLockedCount,
                 LogicKeyLockedSamples: logicKeyLockedSamples.Take(10).ToList());
@@ -582,6 +605,11 @@ public sealed partial class AstExtractor
             }
         }
 
+        foreach (var expr in AstDataflowAnalyzer.EnumerateArgumentExpressions(instr.Argument))
+        {
+            CollectExpressionCallTargets(expr, targets);
+        }
+
         if (!string.IsNullOrWhiteSpace(rawLine))
         {
             string trimmed = rawLine.Trim();
@@ -599,25 +627,89 @@ public sealed partial class AstExtractor
         }
     }
 
+    private static void CollectExpressionCallTargets(AExpression expr, HashSet<string> targets)
+    {
+        switch (expr)
+        {
+            case SuperUserDefinedMethodTerm udm:
+                string? callee = udm.Call?.TopLabel?.LabelName;
+                if (!string.IsNullOrEmpty(callee))
+                    targets.Add(callee);
+                if (udm.Argument?.Arguments != null)
+                {
+                    foreach (var a in udm.Argument.Arguments)
+                    {
+                        if (a != null)
+                            CollectExpressionCallTargets(a, targets);
+                    }
+                }
+                break;
+
+            case StrFormTerm sf:
+                var (_, sfTerms) = AstBridge.InspectStrForm(sf.StrForm);
+                foreach (var t in sfTerms)
+                {
+                    if (t != null)
+                        CollectExpressionCallTargets(t, targets);
+                }
+                break;
+
+            case FunctionMethodTerm fm:
+                var (_, _, _, fmArgs) = AstBridge.InspectFunctionMethod(fm);
+                foreach (var a in fmArgs)
+                {
+                    if (a != null)
+                        CollectExpressionCallTargets(a, targets);
+                }
+                break;
+
+            case VariableTerm vt:
+                foreach (var a in AstBridge.InspectVariableArgs(vt))
+                {
+                    if (a != null)
+                        CollectExpressionCallTargets(a, targets);
+                }
+                break;
+        }
+    }
+
     private static (string Payload, int SpanStart, int SpanEnd) ExtractPayloadAfterKeyword(string rawLine, string keyword) =>
         EraLineSpanScanner.ExtractPayloadAfterKeyword(rawLine, keyword);
 
-    private static (string Payload, int SpanStart, int SpanEnd) ExtractPrintButtonPayload(InstructionLine instr, string rawLine)
+    private static List<AstSpanItem> ExtractPrintButtonSpans(InstructionLine instr, string rawLine)
     {
+        string cmd = instr.FunctionCode.ToString().ToUpperInvariant();
         var arg = EraLineSpanScanner.ExtractFirstArgument(rawLine, instr.FunctionCode.ToString());
         if (arg is { IsQuoted: true })
-            return (arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End);
+            return [new AstSpanItem(arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End, cmd)];
 
-        return (string.Empty, 0, 0);
+        if (instr.Argument is SpButtonArgument btnArg && btnArg.PrintStrTerm != null)
+        {
+            int kwEnd = EraLineSpanScanner.FindStatementKeywordEnd(rawLine, instr.FunctionCode.ToString());
+            return AstDataflowAnalyzer.ExtractExpressionLiteralSpans(btnArg.PrintStrTerm, rawLine, cmd, kwEnd, stopAtTopLevelComma: true);
+        }
+        return [];
     }
 
-    private static (string Payload, int SpanStart, int SpanEnd) ExtractHtmlPrintPayload(InstructionLine instr, string rawLine)
+    private static List<AstSpanItem> ExtractHtmlPrintSpans(InstructionLine instr, string rawLine)
     {
+        string cmd = instr.FunctionCode.ToString().ToUpperInvariant();
         var arg = EraLineSpanScanner.ExtractFirstArgument(rawLine, instr.FunctionCode.ToString());
         if (arg is { IsQuoted: true })
-            return (arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End);
+            return [new AstSpanItem(arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End, cmd)];
 
-        return (string.Empty, 0, 0);
+        AExpression? expr = instr.Argument switch
+        {
+            HTML_PRINTArgument hp => hp.Term,
+            SpHtmlPrint shp => shp.Str,
+            _ => null
+        };
+        if (expr != null)
+        {
+            int kwEnd = EraLineSpanScanner.FindStatementKeywordEnd(rawLine, instr.FunctionCode.ToString());
+            return AstDataflowAnalyzer.ExtractExpressionLiteralSpans(expr, rawLine, cmd, kwEnd, stopAtTopLevelComma: true);
+        }
+        return [];
     }
 
     private static bool UpdateAstBranchStack(
@@ -775,9 +867,12 @@ public sealed partial class AstExtractor
             }
         }
 
+        // Phase 1: Full opening-flow closure (SYSTEM_TITLE / TITLE_LOADGAME / EVENTFIRST / EVENTLOAD)
+        // Expands without depth cutoff so deep opening/character-creation menus stay T1,
+        // but stops at ShopLoopSkeletonRoots so opening doesn't spill into L2 gameplay.
         foreach (string fn in funcSet)
         {
-            if (CoreSkeletonRoots.Contains(fn) && depths.TryAdd(fn, 0))
+            if (OpeningSkeletonRoots.Contains(fn) && depths.TryAdd(fn, 0))
                 queue.Enqueue(fn);
         }
 
@@ -785,14 +880,59 @@ public sealed partial class AstExtractor
         {
             string cur = queue.Dequeue();
             int curDepth = depths[cur];
-            if (curDepth >= maxDepth) continue;
+
+            void TryEnqueueOpening(string nxt)
+            {
+                if (!funcSet.Contains(nxt)) return;
+                if (ShopLoopSkeletonRoots.Contains(nxt))
+                {
+                    depths.TryAdd(nxt, 0);
+                    return;
+                }
+                if (depths.TryAdd(nxt, curDepth + 1))
+                    queue.Enqueue(nxt);
+            }
+
+            if (callEdges.TryGetValue(cur, out var targets))
+            {
+                foreach (string nxt in targets)
+                    TryEnqueueOpening(nxt);
+            }
+
+            if (dynamicCallPrefixes != null && dynamicCallPrefixes.TryGetValue(cur, out var prefixes))
+            {
+                foreach (string p in prefixes)
+                {
+                    if (!prefixMatches.TryGetValue(p, out var matched)) continue;
+                    if (matched.Count == 0 || matched.Count > maxDynamicFanout) continue;
+                    foreach (string nxt in matched)
+                        TryEnqueueOpening(nxt);
+                }
+            }
+        }
+
+        // Phase 2: Bounded BFS (maxDepth) from main shop/command loop roots (SHOW_SHOP, USERSHOP, etc.)
+        var shopQueue = new Queue<(string Func, int ShopDepth)>();
+        foreach (string fn in funcSet)
+        {
+            if (ShopLoopSkeletonRoots.Contains(fn))
+            {
+                depths.TryAdd(fn, 0);
+                shopQueue.Enqueue((fn, 0));
+            }
+        }
+
+        while (shopQueue.Count > 0)
+        {
+            var (cur, curShopDepth) = shopQueue.Dequeue();
+            if (curShopDepth >= maxDepth) continue;
 
             if (callEdges.TryGetValue(cur, out var targets))
             {
                 foreach (string nxt in targets)
                 {
-                    if (funcSet.Contains(nxt) && depths.TryAdd(nxt, curDepth + 1))
-                        queue.Enqueue(nxt);
+                    if (funcSet.Contains(nxt) && depths.TryAdd(nxt, curShopDepth + 1))
+                        shopQueue.Enqueue((nxt, curShopDepth + 1));
                 }
             }
 
@@ -804,8 +944,8 @@ public sealed partial class AstExtractor
                     if (matched.Count == 0 || matched.Count > maxDynamicFanout) continue;
                     foreach (string nxt in matched)
                     {
-                        if (depths.TryAdd(nxt, curDepth + 1))
-                            queue.Enqueue(nxt);
+                        if (depths.TryAdd(nxt, curShopDepth + 1))
+                            shopQueue.Enqueue((nxt, curShopDepth + 1));
                     }
                 }
             }

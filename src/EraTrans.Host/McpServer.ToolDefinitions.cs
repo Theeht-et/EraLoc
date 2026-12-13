@@ -335,7 +335,8 @@ public sealed partial class McpServer
                     checkUnresolvedPlaceholders = new { type = "boolean", description = "Flag unresolved %...% placeholders in runtime output (default true)." },
                     coverageScopeFunctions = new { type = "array", items = new { type = "string" }, description = "Optional list of function names to scope the coverage denominator." },
                     overlayPath = new { type = "string", description = "Optional path to overlay.json to verify non-destructive runtime translation overlay in headless Emuera." },
-                    includeOutputPreview = new { type = "boolean", description = "Include up to 40 rendered output lines and residual Japanese line counts per case (default false)." }
+                    includeOutputPreview = new { type = "boolean", description = "Include up to 40 rendered output lines and residual Japanese line counts per case (default false)." },
+                    detectResidualJapanese = new { type = "boolean", description = "Flag any rendered output line still containing Japanese characters as RESIDUAL_JAPANESE (default false)." }
                 },
                 required = new[] { "gameDir" }
             }
