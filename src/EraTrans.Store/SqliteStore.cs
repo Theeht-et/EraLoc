@@ -313,7 +313,10 @@ public sealed class SqliteStore : IDisposable
         checkCmd.Transaction = tx;
         checkCmd.CommandText = """
             SELECT t.original, t.placeholder_sig,
-                   COALESCE((SELECT o.command_kind FROM occurrences o WHERE o.text_hash = t.text_hash LIMIT 1), '')
+                   COALESCE((SELECT o.command_kind FROM occurrences o WHERE o.text_hash = t.text_hash ORDER BY o.id LIMIT 1), ''),
+                   COALESCE((SELECT o.rel_file FROM occurrences o WHERE o.text_hash = t.text_hash ORDER BY o.id LIMIT 1), ''),
+                   COALESCE((SELECT o.func_name FROM occurrences o WHERE o.text_hash = t.text_hash ORDER BY o.id LIMIT 1), ''),
+                   COALESCE((SELECT o.line_no FROM occurrences o WHERE o.text_hash = t.text_hash ORDER BY o.id LIMIT 1), 0)
             FROM texts t
             WHERE t.text_hash = $h;
             """;
@@ -353,6 +356,9 @@ public sealed class SqliteStore : IDisposable
             string? origText = null;
             string expectedSig = string.Empty;
             string cmdKind = string.Empty;
+            string relFile = string.Empty;
+            string funcName = string.Empty;
+            int lineNo = 0;
             using (var r = checkCmd.ExecuteReader())
             {
                 if (r.Read())
@@ -360,6 +366,9 @@ public sealed class SqliteStore : IDisposable
                     origText = r.GetString(0);
                     expectedSig = r.GetString(1);
                     cmdKind = r.GetString(2);
+                    relFile = r.GetString(3);
+                    funcName = r.GetString(4);
+                    lineNo = r.GetInt32(5);
                 }
             }
             if (origText is null)
@@ -368,27 +377,28 @@ public sealed class SqliteStore : IDisposable
                 continue;
             }
 
-            if (strict)
+            if (strict && item.Stage != TextStage.Ignored)
             {
-                bool checkFormPlaceholders = TranslationLinter.IsFormLikeCommand(cmdKind)
-                    || cmdKind.Equals("PRINTBUTTON", StringComparison.OrdinalIgnoreCase)
-                    || (EraFormParser.Parse(origText).HasDynamicSegments && origText.Contains("\\@", StringComparison.Ordinal));
-
-                if (checkFormPlaceholders)
-                {
-                    string actualSig = EraTextUtils.ExtractPlaceholderSignature(item.Translation);
-                    if (!string.Equals(expectedSig, actualSig, StringComparison.Ordinal))
-                    {
-                        rejections.Add(new CommitRejection(item.Hash, $"Placeholder mismatch: expected [{expectedSig}], got [{actualSig}]"));
-                        continue;
-                    }
-                }
-
-                var formatIssues = TranslationLinter.ValidateFormat(origText, item.Translation, cmdKind, item.Hash);
-                var firstError = formatIssues.FirstOrDefault(i => i.Severity == LintSeverity.Error);
+                var commitIssues = TranslationLinter.ValidateCommit(
+                    origText,
+                    item.Translation,
+                    cmdKind,
+                    expectedSig,
+                    item.Hash,
+                    string.IsNullOrEmpty(relFile) ? null : relFile,
+                    string.IsNullOrEmpty(funcName) ? null : funcName,
+                    lineNo);
+                var firstError = commitIssues.FirstOrDefault(i => i.Severity == LintSeverity.Error);
                 if (firstError is not null)
                 {
-                    rejections.Add(new CommitRejection(item.Hash, $"{firstError.Code}: {firstError.Message}"));
+                    rejections.Add(new CommitRejection(
+                        item.Hash,
+                        $"{firstError.Code}: {firstError.Message}",
+                        firstError.RelFile,
+                        firstError.FuncName,
+                        firstError.LineNo,
+                        firstError.CommandKind,
+                        firstError.Hint));
                     continue;
                 }
             }
