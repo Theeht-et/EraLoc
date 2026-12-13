@@ -44,6 +44,9 @@ public static class Program
                     GetArg("--batch") ?? throw new InvalidOperationException("Missing --batch <batchId>"),
                     GetArg("--in") ?? GetArg("--translations"),
                     args.Contains("--allow-partial", StringComparer.OrdinalIgnoreCase)),
+                "release-batch" => RunReleaseBatch(
+                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--batch") ?? throw new InvalidOperationException("Missing --batch <batchId>")),
                 "translate" => RunTranslate(
                     dbPath: GetArg("--db") ?? "eratrans.db",
                     tierArg: GetArg("--tier"),
@@ -266,6 +269,14 @@ public static class Program
         return result.Ok ? 0 : 2;
     }
 
+    private static int RunReleaseBatch(string dbPath, string batchId)
+    {
+        using var store = new SqliteStore(dbPath);
+        bool released = store.ReleaseBatch(batchId);
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, batchId, released }, AgentTranslationDefaults.JsonOpts));
+        return 0;
+    }
+
     private static int RunQuery(
         string dbPath,
         string? relFile,
@@ -276,7 +287,7 @@ public static class Program
         int limit,
         int offset)
     {
-        TextStage? stage = Enum.TryParse<TextStage>(stageArg, true, out var parsed) ? parsed : null;
+        TextStage? stage = ParseOptionalTextStage(stageArg, "--stage");
         using var store = new SqliteStore(dbPath);
         var result = store.QueryTexts(relFile, funcName, stage, search, textHash, limit, offset);
         Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, totalMatched = result.TotalMatched, items = result.Items }, AgentTranslationDefaults.JsonOpts));
@@ -291,7 +302,7 @@ public static class Program
         bool strict)
     {
         if (string.IsNullOrWhiteSpace(textHash)) return Fail("Missing --hash <textHash>");
-        TextStage? stage = Enum.TryParse<TextStage>(stageArg, true, out var parsed) ? parsed : null;
+        TextStage? stage = ParseOptionalTextStage(stageArg, "--stage");
         using var store = new SqliteStore(dbPath);
         var report = store.UpdateText(textHash, translation, stage, strict);
         Console.WriteLine(JsonSerializer.Serialize(new { ok = report.RejectedCount == 0, dbPath, report }, AgentTranslationDefaults.JsonOpts));
@@ -306,12 +317,21 @@ public static class Program
         string? fromStageArg,
         bool includeVerified)
     {
-        TextStage? fromStage = Enum.TryParse<TextStage>(fromStageArg, true, out var parsed) ? parsed : null;
+        TextStage? fromStage = ParseOptionalTextStage(fromStageArg, "--from-stage");
         IReadOnlyList<string>? hashes = string.IsNullOrWhiteSpace(textHash) ? null : [textHash];
         using var store = new SqliteStore(dbPath);
         var report = store.ResetTexts(hashes, relFile, funcName, fromStage, includeVerified);
         Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, report }, AgentTranslationDefaults.JsonOpts));
         return 0;
+    }
+
+    private static TextStage? ParseOptionalTextStage(string? raw, string argName)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (!Enum.TryParse<TextStage>(raw.Trim(), true, out var parsed) || !Enum.IsDefined(parsed))
+            throw new ArgumentException($"Invalid {argName} '{raw}'. Allowed values: Pending, Ignored, Translated, Verified.");
+        return parsed;
     }
 
     private static int RunVerify(string? gameDir, string? baselineDir)
@@ -430,6 +450,7 @@ public static class Program
               stats     --db <path>                  Show L0-L3 translation progress statistics
               next-ir   --db <path> [--tier L1_...] [--no-csv-first] [--file-prefix P]  Lease Pruned-IR batch for AI
               commit-ir --db <path> --batch <batchId> [--in <tr.json>] [--allow-partial] Commit {"id":"trans"} JSON by batchId
+              release-batch --db <path> --batch <batchId>  Release an active leased batchId early
               query     --db <path> [--file F] [--func FN] [--stage S] [--search Q] [--hash H]  Query text entries
               update-text --db <path> --hash H [--translation T] [--stage S]  Update single entry
               reset-texts --db <path> [--hash H] [--file F] [--func FN] [--from-stage S]  Reset entries to Pending

@@ -104,6 +104,7 @@ public sealed class McpServer
                 "eratrans_lint" => CallLint(args),
                 "eratrans_glossary_list" => CallGlossaryList(args),
                 "eratrans_glossary_upsert" => CallGlossaryUpsert(args),
+                "eratrans_release_batch" => CallReleaseBatch(args),
                 "eratrans_query_texts" => CallQueryTexts(args),
                 "eratrans_update_text" => CallUpdateText(args),
                 "eratrans_reset_texts" => CallResetTexts(args),
@@ -290,13 +291,23 @@ public sealed class McpServer
         return new { ok = true, dbPath, upserted };
     }
 
+    private object CallReleaseBatch(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string batchId = args["batchId"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing required argument: batchId");
+
+        using var store = new SqliteStore(dbPath);
+        bool released = store.ReleaseBatch(batchId);
+        return new { ok = true, dbPath, batchId, released };
+    }
+
     private object CallQueryTexts(JsonObject args)
     {
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
         string? relFile = args["relFile"]?.GetValue<string>();
         string? funcName = args["funcName"]?.GetValue<string>();
-        string? stageStr = args["stage"]?.GetValue<string>();
-        TextStage? stage = Enum.TryParse<TextStage>(stageStr, true, out var parsedStage) ? parsedStage : null;
+        TextStage? stage = ParseOptionalTextStage(args["stage"]?.GetValue<string>(), "stage");
         string? search = args["search"]?.GetValue<string>();
         string? textHash = args["textHash"]?.GetValue<string>();
         int limit = args["limit"]?.GetValue<int>() ?? 50;
@@ -313,8 +324,7 @@ public sealed class McpServer
         string textHash = args["textHash"]?.GetValue<string>()
             ?? throw new ArgumentException("Missing required argument: textHash");
         string? translation = args["translation"]?.GetValue<string>();
-        string? stageStr = args["stage"]?.GetValue<string>();
-        TextStage? stage = Enum.TryParse<TextStage>(stageStr, true, out var parsedStage) ? parsedStage : null;
+        TextStage? stage = ParseOptionalTextStage(args["stage"]?.GetValue<string>(), "stage");
         bool strict = args["strict"]?.GetValue<bool>() ?? true;
 
         using var store = new SqliteStore(dbPath);
@@ -330,13 +340,21 @@ public sealed class McpServer
             : null;
         string? relFile = args["relFile"]?.GetValue<string>();
         string? funcName = args["funcName"]?.GetValue<string>();
-        string? stageStr = args["fromStage"]?.GetValue<string>();
-        TextStage? fromStage = Enum.TryParse<TextStage>(stageStr, true, out var parsedStage) ? parsedStage : null;
+        TextStage? fromStage = ParseOptionalTextStage(args["fromStage"]?.GetValue<string>(), "fromStage");
         bool includeVerified = args["includeVerified"]?.GetValue<bool>() ?? false;
 
         using var store = new SqliteStore(dbPath);
         var report = store.ResetTexts(textHashes, relFile, funcName, fromStage, includeVerified);
         return new { ok = true, dbPath, report };
+    }
+
+    private static TextStage? ParseOptionalTextStage(string? raw, string paramName)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (!Enum.TryParse<TextStage>(raw.Trim(), true, out var parsed) || !Enum.IsDefined(parsed))
+            throw new ArgumentException($"Invalid {paramName} '{raw}'. Allowed values: Pending, Ignored, Translated, Verified.");
+        return parsed;
     }
 
     private object CallRunBatch(JsonObject args)
@@ -547,6 +565,21 @@ public sealed class McpServer
                     }
                 },
                 required = new[] { "entries" }
+            }
+        },
+        new
+        {
+            name = "eratrans_release_batch",
+            description = "Manually release an active leased batchId so remaining pending entries can be leased immediately by other agents.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
+                    batchId = new { type = "string", description = "Leased batchId to release." }
+                },
+                required = new[] { "batchId" }
             }
         },
         new

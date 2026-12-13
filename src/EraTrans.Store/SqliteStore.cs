@@ -1067,12 +1067,14 @@ public sealed class SqliteStore : IDisposable
         cmd.ExecuteNonQuery();
     }
 
-    public void ReleaseBatch(string batchId)
+    public bool ReleaseBatch(string batchId)
     {
+        if (string.IsNullOrWhiteSpace(batchId))
+            throw new ArgumentException("Missing required argument: batchId");
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = "UPDATE ir_batches SET status = 'released' WHERE batch_id = $bid AND status = 'leased';";
-        cmd.Parameters.AddWithValue("$bid", batchId);
-        cmd.ExecuteNonQuery();
+        cmd.Parameters.AddWithValue("$bid", batchId.Trim());
+        return cmd.ExecuteNonQuery() > 0;
     }
 
     public TextQueryResult QueryTexts(

@@ -322,7 +322,7 @@ public sealed class AstAndStoreTests
 
             // 3. tools/list
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
-            Assert.Equal(14, listResp["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(15, listResp["result"]!["tools"]!.AsArray().Count);
 
             // 4. eratrans_init
             string callInit = JsonSerializer.Serialize(new
@@ -956,15 +956,59 @@ public sealed class AstAndStoreTests
             var updPayload = JsonNode.Parse(rUpd["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.True(updPayload["ok"]!.GetValue<bool>());
 
+            // Invalid stage / fromStage must fail with isError=true instead of silently becoming null
+            var rBadStage = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 6, method = "tools/call",
+                @params = new { name = "eratrans_reset_texts", arguments = new { dbPath, relFile = "MAIN.ERB", fromStage = "Done" } }
+            }))!)!;
+            Assert.True(rBadStage["result"]!["isError"]!.GetValue<bool>());
+
+            var rBadUpdate = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 7, method = "tools/call",
+                @params = new { name = "eratrans_update_text", arguments = new { dbPath, textHash = hash1, stage = "Verifiedd" } }
+            }))!)!;
+            Assert.True(rBadUpdate["result"]!["isError"]!.GetValue<bool>());
+
             // Reset by relFile (Verified should be skipped!)
             var rReset = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
-                jsonrpc = "2.0", id = 6, method = "tools/call",
+                jsonrpc = "2.0", id = 8, method = "tools/call",
                 @params = new { name = "eratrans_reset_texts", arguments = new { dbPath, relFile = "MAIN.ERB" } }
             }))!)!;
             var resetPayload = JsonNode.Parse(rReset["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.Equal(1, resetPayload["report"]!["ResetCount"]!.GetValue<int>());
             Assert.Equal(1, resetPayload["report"]!["SkippedVerifiedCount"]!.GetValue<int>());
+
+            // Lease remaining pending entry, partial-commit nothing (or release early via eratrans_release_batch)
+            var rNext2 = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 9, method = "tools/call",
+                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+            }))!)!;
+            string batch2 = JsonNode.Parse(rNext2["result"]!["content"]![0]!["text"]!.GetValue<string>())!["payload"]!["BatchId"]!.GetValue<string>();
+
+            var rNextLocked = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 10, method = "tools/call",
+                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+            }))!)!;
+            Assert.Null(JsonNode.Parse(rNextLocked["result"]!["content"]![0]!["text"]!.GetValue<string>())!["payload"]);
+
+            var rRelease = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 11, method = "tools/call",
+                @params = new { name = "eratrans_release_batch", arguments = new { dbPath, batchId = batch2 } }
+            }))!)!;
+            Assert.True(JsonNode.Parse(rRelease["result"]!["content"]![0]!["text"]!.GetValue<string>())!["released"]!.GetValue<bool>());
+
+            var rNextAfterRelease = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 12, method = "tools/call",
+                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+            }))!)!;
+            Assert.NotNull(JsonNode.Parse(rNextAfterRelease["result"]!["content"]![0]!["text"]!.GetValue<string>())!["payload"]);
         }
         finally
         {
