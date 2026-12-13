@@ -737,6 +737,10 @@ public sealed class SqliteStore : IDisposable
             ORDER BY t.tier, o.rel_file, o.line_no, o.span_start;
             """;
 
+        var glossaryHints = GetGlossaryEntries(onlyTranslated: true, limit: 2000)
+            .Select(e => new GlossaryHint(e.Table, e.Original, e.Translation))
+            .ToList();
+
         int checkedCount = 0;
         int errorCount = 0;
         int warningCount = 0;
@@ -755,7 +759,7 @@ public sealed class SqliteStore : IDisposable
             string cmdKind = reader.GetString(6);
 
             var found = TranslationLinter.LintOccurrence(
-                orig, trans, cmdKind, maxPrintCWidth, hash, relFile, funcName, lineNo);
+                orig, trans, cmdKind, maxPrintCWidth, hash, relFile, funcName, lineNo, glossaryHints);
 
             foreach (var issue in found)
             {

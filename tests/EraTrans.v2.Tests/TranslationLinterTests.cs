@@ -197,4 +197,75 @@ public sealed class TranslationLinterTests
             if (File.Exists(dbPath)) File.Delete(dbPath);
         }
     }
+
+    [Fact]
+    public void CheckGlossaryConsistency_WarnsOnMissingTerm_IgnoresPlaceholders_AndPrefersLongestMatch()
+    {
+        var hints = new List<GlossaryHint>
+        {
+            new("ABL", "親密", "亲密度"),
+            new("EXP", "経験", "经验值"),
+            new("EXP", "絶頂経験", "高潮经验")
+        };
+
+        // 1. 静态文本含术语但译文未用对应译名 -> Warning
+        var miss = TranslationLinter.CheckGlossaryConsistency("親密が不足しています", "好感度不够", hints, "PRINTL");
+        Assert.Single(miss);
+        Assert.Equal(LintSeverity.Warning, miss[0].Severity);
+        Assert.Equal("GLOSSARY_INCONSISTENCY", miss[0].Code);
+
+        // 2. 术语仅出现在动态占位符内 -> 不误报
+        var placeholderOnly = TranslationLinter.CheckGlossaryConsistency(
+            "[99]%MARKNAME:3%-{MARK:親密}LV",
+            "[99]%MARKNAME:3%-{MARK:親密}LV",
+            hints,
+            "PRINTFORML");
+        Assert.Empty(placeholderOnly);
+
+        // 3. 长词优先匹配：“絶頂経験”匹配“高潮经验”后，不再对子串“経験”误报缺失“经验值”
+        var longestMatch = TranslationLinter.CheckGlossaryConsistency(
+            "絶頂経験不足",
+            "高潮经验不足",
+            hints,
+            "PRINTL");
+        Assert.Empty(longestMatch);
+
+        // 4. 集成到 SqliteStore.LintTranslations
+        string dbPath = Path.Combine(Path.GetTempPath(), $"eratrans_glossary_lint_{Guid.NewGuid():N}.db");
+        try
+        {
+            using var store = new SqliteStore(dbPath);
+            var bundle = new ExtractionBundle(
+                Functions: [new ExtractedFunction("TEST_FUNC", "ERB/TEST.ERB", true, TranslationTier.L1_CoreSkeleton, 10)],
+                Items:
+                [
+                    new ExtractedItem(
+                        TextHash: "h_gl",
+                        Original: "親密不足",
+                        Tier: TranslationTier.L1_CoreSkeleton,
+                        Stage: TextStage.Pending,
+                        PlaceholderSig: "",
+                        RelFile: "ERB/TEST.ERB",
+                        FuncName: "TEST_FUNC",
+                        LineNo: 5,
+                        SpanStart: 7,
+                        SpanEnd: 11,
+                        CommandKind: "PRINTL",
+                        BranchPath: [],
+                        CsvField: null)
+                ]);
+            store.SaveExtraction(bundle);
+            store.UpsertGlossaryEntries([new GlossaryEntry("ABL", "親密", "亲密度", Verified: true)]);
+            store.CommitTranslations([new AgentCommitItem("h_gl", "好感不足")], strict: true);
+
+            var report = store.LintTranslations();
+            Assert.Equal(0, report.ErrorCount);
+            Assert.Equal(1, report.WarningCount);
+            Assert.Contains(report.Issues, i => i.Code == "GLOSSARY_INCONSISTENCY" && i.Severity == LintSeverity.Warning);
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+        }
+    }
 }

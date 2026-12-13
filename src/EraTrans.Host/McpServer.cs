@@ -473,7 +473,7 @@ public sealed class McpServer
         new
         {
             name = "eratrans_next_ir",
-            description = "Fetch the next pending translation chunk in token-saving Pruned-IR format (short IDs S001/S002, branch diff, inline [CONCAT_GROUP], mini-glossary) along with IdMap.",
+            description = "Fetch the next pending translation chunk in token-saving Pruned-IR format (2-char alphanumeric IDs e.g. 2A/B9, branch diff, inline [CONCAT_GROUP], mini-glossary) along with IdMap.",
             inputSchema = new
             {
                 type = "object",

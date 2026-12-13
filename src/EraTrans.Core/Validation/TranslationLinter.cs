@@ -1,3 +1,4 @@
+using EraTrans.Core.Models;
 using EraTrans.Core.Text;
 
 namespace EraTrans.Core.Validation;
@@ -150,6 +151,7 @@ public static class TranslationLinter
         "PRINTC_OVERFLOW" => "Shorten the translation so it fits within the fixed-column PRINTC display width.",
         "BUTTON_EXPANSION" => "Keep button/CSV labels concise to avoid breaking UI layout.",
         "PROSE_ANOMALY" => "Check for duplicated or hallucinated text that abnormally inflates display width.",
+        "GLOSSARY_INCONSISTENCY" => "Use the glossary translation for this term to keep terminology consistent across the game.",
         _ => null
     };
 
@@ -263,7 +265,8 @@ public static class TranslationLinter
         string? textHash = null,
         string? relFile = null,
         string? funcName = null,
-        int lineNo = 0)
+        int lineNo = 0,
+        IReadOnlyList<GlossaryHint>? glossaryHints = null)
     {
         var issues = new List<LintIssue>(ValidateFormat(
             original, translation, commandKind, textHash, relFile, funcName, lineNo));
@@ -310,7 +313,97 @@ public static class TranslationLinter
             }
         }
 
+        if (glossaryHints is { Count: > 0 })
+        {
+            issues.AddRange(CheckGlossaryConsistency(
+                original, translation, glossaryHints, commandKind, textHash, relFile, funcName, lineNo));
+        }
+
         return issues;
+    }
+
+    /// <summary>
+    /// 术语一致性提示（仅产生 Warning，不拦截提交）：
+    /// 剥离动态占位符后，若原文包含术语表词条而译文中未出现对应译名，则提示统一术语。
+    /// </summary>
+    public static IReadOnlyList<LintIssue> CheckGlossaryConsistency(
+        string original,
+        string translation,
+        IReadOnlyList<GlossaryHint>? glossaryHints,
+        string? commandKind = null,
+        string? textHash = null,
+        string? relFile = null,
+        string? funcName = null,
+        int lineNo = 0)
+    {
+        var issues = new List<LintIssue>();
+        if (string.IsNullOrWhiteSpace(original)
+            || string.IsNullOrWhiteSpace(translation)
+            || glossaryHints is null
+            || glossaryHints.Count == 0)
+        {
+            return issues;
+        }
+
+        string staticOrig = ExtractStaticForGlossary(original, commandKind);
+        if (string.IsNullOrWhiteSpace(staticOrig))
+            return issues;
+
+        string staticTrans = ExtractStaticForGlossary(translation, commandKind);
+
+        var orderedHints = glossaryHints
+            .Where(h => !string.IsNullOrWhiteSpace(h.Original)
+                        && !string.IsNullOrWhiteSpace(h.Translation)
+                        && !string.Equals(h.Original, h.Translation, StringComparison.Ordinal)
+                        && (h.Original.Length >= 2 || h.Original.Any(c => c > 0x7F)))
+            .GroupBy(h => h.Original, StringComparer.Ordinal)
+            .Select(g => g.First())
+            .OrderByDescending(h => h.Original.Length)
+            .ThenBy(h => h.Original, StringComparer.Ordinal)
+            .ToList();
+
+        string remainingOrig = staticOrig;
+        foreach (var hint in orderedHints)
+        {
+            if (!remainingOrig.Contains(hint.Original, StringComparison.Ordinal))
+                continue;
+
+            // 长词优先消耗，避免“絶頂経験”匹配后又误报短词“経験”
+            remainingOrig = remainingOrig.Replace(hint.Original, "\0", StringComparison.Ordinal);
+
+            if (!staticTrans.Contains(hint.Translation, StringComparison.OrdinalIgnoreCase)
+                && !translation.Contains(hint.Translation, StringComparison.OrdinalIgnoreCase))
+            {
+                issues.Add(new LintIssue(
+                    LintSeverity.Warning,
+                    "GLOSSARY_INCONSISTENCY",
+                    $"Source contains glossary term '{hint.Original}' (expected '{hint.Translation}'), but translation does not include '{hint.Translation}'.",
+                    textHash,
+                    relFile,
+                    funcName,
+                    lineNo,
+                    commandKind,
+                    Hint: GetHint("GLOSSARY_INCONSISTENCY")));
+            }
+        }
+
+        return issues;
+    }
+
+    private static string ExtractStaticForGlossary(string text, string? commandKind)
+    {
+        string target = !string.IsNullOrWhiteSpace(commandKind)
+                        && commandKind.StartsWith("HTML_PRINT", StringComparison.OrdinalIgnoreCase)
+            ? EraHtmlParser.ExtractPlainText(text)
+            : text;
+        string stripped = EraFormParser.ExtractStaticText(target);
+        if (string.IsNullOrWhiteSpace(commandKind)
+            || IsFormLikeCommand(commandKind)
+            || commandKind.StartsWith("HTML_PRINT", StringComparison.OrdinalIgnoreCase))
+        {
+            stripped = EraFormParser.UnescapeStaticText(stripped);
+        }
+        return stripped;
     }
 
     private static int CountConditionals(IReadOnlyList<FormSegment> segments)

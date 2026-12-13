@@ -53,7 +53,7 @@ public sealed class PrunedIrChunkingTests
             Assert.DoesNotContain("SHOW_SHOP", csvPayload.IrPrompt);
 
             // 提交 CSV 译文后，下一个 chunk 跨越两个 ERB 文件
-            var csvCommits = csvPayload.IdMap.Select(kv => new AgentCommitItem(kv.Key == "1" ? kv.Value.Hash : kv.Value.Hash, kv.Value.Original + "_译")).ToList();
+            var csvCommits = csvPayload.IdMap.Select(kv => new AgentCommitItem(kv.Value.Hash, kv.Value.Original + "_译")).ToList();
             store.CommitTranslations(csvCommits, strict: true);
 
             // 2. 第二个 chunk 跨越 A_MENU.ERB 和 B_SHOP.ERB，正文中应分段输出各自 [FUNC] 标题并正确闭合前一个分支
@@ -176,13 +176,89 @@ public sealed class PrunedIrChunkingTests
             Assert.NotNull(payload);
 
             string fullPayloadJson = JsonSerializer.Serialize(payload);
-            string fencedAiJson = "```json\n{\"1\": \"第一条消息\"}\n```";
+            string firstId = payload.IdMap.Keys.First();
+            string fencedAiJson = $"```json\n{{\"{firstId}\": \"第一条消息\"}}\n```";
 
             var result = proto.CommitIr(store, fencedAiJson, fullPayloadJson);
             Assert.True(result.Ok);
             Assert.Equal(1, result.AcceptedCount);
             Assert.Equal(0, result.LinterRejectedCount);
             Assert.Equal(0, result.StoreRejectedCount);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BuildNextIr_EmitsTwoCharAlphanumericIds_AndCommitIrReportsGlossaryWarningWithoutBlocking()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_ir_shortid_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB", "SYSTEM");
+        string csvDir = Path.Combine(root, "CSV");
+        string dbPath = Path.Combine(root, "eratrans.db");
+        Directory.CreateDirectory(erbDir);
+        Directory.CreateDirectory(csvDir);
+
+        File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,親密\n1,従順\n");
+        File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL 親密が上がった
+            PRINTFORML [99] %CALLNAME:MASTER%の従順Lv
+            PRINTFORML {MARK:親密}
+            """);
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using var store = new SqliteStore(dbPath);
+            store.SaveExtraction(bundle);
+            store.UpsertGlossaryEntries([
+                new GlossaryEntry("ABL", "親密", "亲密度", Verified: true),
+                new GlossaryEntry("ABL", "従順", "顺从", Verified: true)
+            ]);
+
+            var proto = new PrunedIrProtocol();
+            // 先完成 CSV chunk（这里故意把 CSV 留给上面已写入的术语表，直接测 ERB）
+            var csvPayload = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, maxChars: 12000, maxEntries: 50);
+            Assert.NotNull(csvPayload);
+            store.CommitTranslations(csvPayload!.IdMap.Select(kv => new AgentCommitItem(kv.Value.Hash, kv.Key == "x" ? "" : (kv.Value.Original == "親密" ? "亲密度" : "顺从"))).ToList(), strict: true);
+
+            var erbPayload = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, maxChars: 12000, maxEntries: 50);
+            Assert.NotNull(erbPayload);
+            Assert.Equal(3, erbPayload!.ItemCount);
+
+            // 验证所有 ID 均为 2 位数字+字母混杂短 ID（1 个数字 + 1 个大写字母）
+            foreach (string id in erbPayload.IdMap.Keys)
+            {
+                Assert.Equal(2, id.Length);
+                Assert.True(id.Count(char.IsDigit) == 1 && id.Count(c => c is >= 'A' and <= 'Z') == 1,
+                    $"Expected 2-char digit+letter ID, got '{id}'");
+                Assert.Contains($"[{id}]", erbPayload.IrPrompt);
+            }
+
+            // 提交译文：第1条故意不用“亲密度”而用“好感”，第2条正确用“顺从”，第3条仅在占位符内含“親密”
+            // 并且测试小写 key（如 2a）也能正常匹配 2A
+            var aiDict = new Dictionary<string, string>();
+            foreach (var (id, meta) in erbPayload.IdMap)
+            {
+                if (meta.Original.Contains("親密が上がった"))
+                    aiDict[id.ToLowerInvariant()] = "好感提升了";
+                else if (meta.Original.Contains("従順Lv"))
+                    aiDict[id] = "[99] %CALLNAME:MASTER%的顺从Lv";
+                else
+                    aiDict[id] = "{MARK:親密}";
+            }
+
+            var report = proto.CommitIr(store, JsonSerializer.Serialize(aiDict), JsonSerializer.Serialize(erbPayload.IdMap));
+            Assert.True(report.Ok);
+            Assert.Equal(3, report.AcceptedCount);
+            Assert.Equal(0, report.LinterRejectedCount);
+            Assert.Equal(1, report.WarningCount);
+            Assert.NotNull(report.Warnings);
+            Assert.Contains(report.Warnings!, w => w.Reason.StartsWith("GLOSSARY_INCONSISTENCY:") && w.Original.Contains("親密が上がった"));
+            Assert.DoesNotContain(report.Warnings!, w => w.Original == "{MARK:親密}");
         }
         finally
         {

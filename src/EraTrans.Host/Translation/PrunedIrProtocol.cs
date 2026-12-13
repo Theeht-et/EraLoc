@@ -51,7 +51,9 @@ public sealed record CommitIrReport(
     [property: JsonPropertyName("linterRejectedCount")] int LinterRejectedCount,
     [property: JsonPropertyName("linterRejections")] IReadOnlyList<IrLinterIssue> LinterRejections,
     [property: JsonPropertyName("storeRejectedCount")] int StoreRejectedCount,
-    [property: JsonPropertyName("storeRejections")] IReadOnlyList<CommitRejection> StoreRejections
+    [property: JsonPropertyName("storeRejections")] IReadOnlyList<CommitRejection> StoreRejections,
+    [property: JsonPropertyName("warningCount")] int WarningCount = 0,
+    [property: JsonPropertyName("warnings")] IReadOnlyList<IrLinterIssue>? Warnings = null
 );
 
 public sealed partial class PrunedIrProtocol
@@ -101,7 +103,8 @@ public sealed partial class PrunedIrProtocol
         var prevBranch = Array.Empty<string>();
         string? prevFile = null;
         string? prevFunc = null;
-        int nextId = 1;
+        var idPool = BuildChunkIdPool(chunk.ChunkId, chunk.Items.Count);
+        int nextIdIdx = 0;
         bool inConcat = false;
 
         for (int i = 0; i < chunk.Items.Count; i++)
@@ -174,8 +177,7 @@ public sealed partial class PrunedIrProtocol
             }
             else
             {
-                string sid = nextId.ToString();
-                nextId++;
+                string sid = idPool[nextIdIdx++];
                 seenInChunk[item.Hash] = sid;
                 idMap[sid] = new PrunedIrEntryMeta(item.Hash, item.Original, item.CommandKind, itemFile, itemFunc);
 
@@ -234,12 +236,18 @@ public sealed partial class PrunedIrProtocol
     public CommitIrReport CommitIr(SqliteStore store, string aiJson, string mapJson, bool allowPartial = false)
     {
         string cleanAiJson = StripMarkdownCodeFence(aiJson);
-        var aiDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(cleanAiJson, JsonOpts)
+        var rawAiDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(cleanAiJson, JsonOpts)
             ?? throw new InvalidOperationException("Failed to parse AI JSON object.");
+        var aiDict = new Dictionary<string, JsonElement>(rawAiDict, StringComparer.OrdinalIgnoreCase);
         var mapDict = ParseIdMap(mapJson);
+
+        var glossaryHints = store.GetGlossaryEntries(onlyTranslated: true, limit: 2000)
+            .Select(e => new GlossaryHint(e.Table, e.Original, e.Translation))
+            .ToList();
 
         var validCommits = new List<AgentCommitItem>();
         var linterIssues = new List<IrLinterIssue>();
+        var warningIssues = new List<IrLinterIssue>();
         HashSet<string>? alreadyTranslated = null;
 
         foreach (var (sid, meta) in mapDict)
@@ -283,6 +291,31 @@ public sealed partial class PrunedIrProtocol
                 continue;
             }
 
+            if (glossaryHints.Count > 0)
+            {
+                var glossaryWarnings = TranslationLinter.CheckGlossaryConsistency(
+                    meta.Original,
+                    translation,
+                    glossaryHints,
+                    meta.CommandKind,
+                    meta.Hash,
+                    meta.RelFile,
+                    meta.FuncName);
+                foreach (var gw in glossaryWarnings)
+                {
+                    warningIssues.Add(new IrLinterIssue(
+                        sid,
+                        meta.Hash,
+                        meta.Original,
+                        translation,
+                        $"{gw.Code}: {gw.Message}",
+                        gw.RelFile,
+                        gw.FuncName,
+                        gw.CommandKind,
+                        gw.Hint));
+                }
+            }
+
             validCommits.Add(new AgentCommitItem(meta.Hash, translation, TextStage.Translated));
         }
 
@@ -297,7 +330,9 @@ public sealed partial class PrunedIrProtocol
             LinterRejectedCount: linterIssues.Count,
             LinterRejections: linterIssues,
             StoreRejectedCount: storeReport.RejectedCount,
-            StoreRejections: storeReport.Rejections
+            StoreRejections: storeReport.Rejections,
+            WarningCount: warningIssues.Count,
+            Warnings: warningIssues
         );
     }
 
@@ -306,6 +341,74 @@ public sealed partial class PrunedIrProtocol
         var firstError = TranslationLinter.ValidateCommit(original, translation, commandKind)
             .FirstOrDefault(i => i.Severity == LintSeverity.Error);
         return firstError is null ? null : $"{firstError.Code}: {firstError.Message}";
+    }
+
+
+    /// <summary>
+    /// 生成确定性、非连续的 2 位数字+字母混杂短 ID（如 2A、B9、Z5），
+    /// 避免大模型沿纯数字序列顺延漏行，并与 ERA 脚本中的 [0]/[99] 菜单编号视觉隔离。
+    /// </summary>
+    private static List<string> BuildChunkIdPool(string chunkId, int minCount)
+    {
+        const string digits = "23456789";
+        const string letters = "ABCDEFGHJKMNPQRSTUVWXYZ";
+
+        var primary = new List<string>(digits.Length * letters.Length * 2);
+        foreach (char d in digits)
+        {
+            foreach (char l in letters)
+            {
+                primary.Add($"{d}{l}");
+                primary.Add($"{l}{d}");
+            }
+        }
+
+        // Deterministic FNV-1a seed from chunkId + xorshift32 Fisher-Yates shuffle
+        uint state = 2166136261u;
+        foreach (char ch in chunkId ?? string.Empty)
+        {
+            state ^= ch;
+            state *= 16777619u;
+        }
+        if (state == 0) state = 0x9E3779B9u;
+
+        for (int i = primary.Count - 1; i > 0; i--)
+        {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            int j = (int)(state % (uint)(i + 1));
+            (primary[i], primary[j]) = (primary[j], primary[i]);
+        }
+
+        if (minCount <= primary.Count)
+            return primary;
+
+        // Fallback pool if a single chunk ever exceeds 368 unique entries
+        const string allDigits = "0123456789";
+        const string allLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        var seen = new HashSet<string>(primary, StringComparer.OrdinalIgnoreCase);
+        foreach (char d in allDigits)
+        {
+            foreach (char l in allLetters)
+            {
+                string a = $"{d}{l}";
+                if (seen.Add(a)) primary.Add(a);
+                string b = $"{l}{d}";
+                if (seen.Add(b)) primary.Add(b);
+                if (primary.Count >= minCount) return primary;
+            }
+        }
+
+        int extra = 0;
+        while (primary.Count < minCount)
+        {
+            string code = $"{allLetters[extra % allLetters.Length]}{allDigits[(extra / allLetters.Length) % 10]}{allLetters[(extra / (allLetters.Length * 10)) % allLetters.Length]}";
+            if (seen.Add(code)) primary.Add(code);
+            extra++;
+        }
+
+        return primary;
     }
 
     private static string BuildSemanticTags(AgentWorkItem item)
