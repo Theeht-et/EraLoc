@@ -33,7 +33,7 @@ public sealed partial class SqliteStore
         var payload = new
         {
             schemaVersion = 2,
-            format = "eratrans-runtime-overlay",
+            format = "eraloc-runtime-overlay",
             entryCount = globalStrings.Count,
             globalStrings
         };

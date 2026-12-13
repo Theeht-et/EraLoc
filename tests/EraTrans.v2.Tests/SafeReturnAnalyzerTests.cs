@@ -11,8 +11,8 @@ public sealed class SafeReturnAnalyzerTests
     [Fact]
     public void SafeDisplayFunctions_ExtractReturnfAndLocalStrings_WriteBackAndPassVerifier()
     {
-        string root = Path.Combine(Path.GetTempPath(), $"eratrans_ret_safe_{Guid.NewGuid():N}");
-        string outDir = Path.Combine(Path.GetTempPath(), $"eratrans_ret_safe_out_{Guid.NewGuid():N}");
+        string root = Path.Combine(Path.GetTempPath(), $"eraloc_ret_safe_{Guid.NewGuid():N}");
+        string outDir = Path.Combine(Path.GetTempPath(), $"eraloc_ret_safe_out_{Guid.NewGuid():N}");
         string dbPath = Path.Combine(root, "test.db");
 
         try
@@ -107,7 +107,7 @@ public sealed class SafeReturnAnalyzerTests
     [Fact]
     public void UnsafeKeyAndLogicFunctions_AreBlockedFromExtraction()
     {
-        string root = Path.Combine(Path.GetTempPath(), $"eratrans_ret_unsafe_{Guid.NewGuid():N}");
+        string root = Path.Combine(Path.GetTempPath(), $"eraloc_ret_unsafe_{Guid.NewGuid():N}");
 
         try
         {
@@ -169,7 +169,7 @@ public sealed class SafeReturnAnalyzerTests
     [Fact]
     public void ZeroCallSiteFunctions_RespectDisplaySemanticFallback()
     {
-        string root = Path.Combine(Path.GetTempPath(), $"eratrans_ret_fallback_{Guid.NewGuid():N}");
+        string root = Path.Combine(Path.GetTempPath(), $"eraloc_ret_fallback_{Guid.NewGuid():N}");
 
         try
         {

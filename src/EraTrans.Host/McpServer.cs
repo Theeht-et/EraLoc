@@ -12,7 +12,7 @@ public sealed partial class McpServer
 {
     private readonly string _defaultDbPath;
 
-    public McpServer(string defaultDbPath = "eratrans.db")
+    public McpServer(string defaultDbPath = "eraloc.db")
     {
         _defaultDbPath = defaultDbPath;
     }
@@ -59,7 +59,7 @@ public sealed partial class McpServer
                 {
                     protocolVersion = "2024-11-05",
                     capabilities = new { tools = new { } },
-                    serverInfo = new { name = "eratrans-mcp", version = "2.0.0" }
+                    serverInfo = new { name = "eraloc-mcp", version = "2.0.0" }
                 },
                 "ping" => new { },
                 "tools/list" => new { tools = GetToolDefinitions() },
@@ -93,24 +93,24 @@ public sealed partial class McpServer
         {
             object payload = toolName switch
             {
-                "eratrans_init" => CallInit(args),
-                "eratrans_stats" => CallStats(args),
-                "eratrans_next_ir" => CallNextIr(args),
-                "eratrans_commit_ir" => CallCommitIr(args),
-                "eratrans_export" => CallExport(args),
-                "eratrans_apply" => CallApply(args),
-                "eratrans_verify" => CallVerify(args),
-                "eratrans_lint" => CallLint(args),
-                "eratrans_glossary_list" => CallGlossaryList(args),
-                "eratrans_glossary_upsert" => CallGlossaryUpsert(args),
-                "eratrans_release_batch" => CallReleaseBatch(args),
-                "eratrans_list_batches" => CallListBatches(args),
-                "eratrans_progress_by_file" => CallProgressByFile(args),
-                "eratrans_inspect_context" => CallInspectContext(args),
-                "eratrans_query_texts" => CallQueryTexts(args),
-                "eratrans_update_text" => CallUpdateText(args),
-                "eratrans_reset_texts" => CallResetTexts(args),
-                "eratrans_run_batch" => CallRunBatch(args),
+                "eraloc_init" => CallInit(args),
+                "eraloc_stats" => CallStats(args),
+                "eraloc_next_ir" => CallNextIr(args),
+                "eraloc_commit_ir" => CallCommitIr(args),
+                "eraloc_export" => CallExport(args),
+                "eraloc_apply" => CallApply(args),
+                "eraloc_verify" => CallVerify(args),
+                "eraloc_lint" => CallLint(args),
+                "eraloc_glossary_list" => CallGlossaryList(args),
+                "eraloc_glossary_upsert" => CallGlossaryUpsert(args),
+                "eraloc_release_batch" => CallReleaseBatch(args),
+                "eraloc_list_batches" => CallListBatches(args),
+                "eraloc_progress_by_file" => CallProgressByFile(args),
+                "eraloc_inspect_context" => CallInspectContext(args),
+                "eraloc_query_texts" => CallQueryTexts(args),
+                "eraloc_update_text" => CallUpdateText(args),
+                "eraloc_reset_texts" => CallResetTexts(args),
+                "eraloc_run_batch" => CallRunBatch(args),
                 _ => throw new ArgumentException($"Unknown tool: {toolName}")
             };
 

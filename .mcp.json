@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "eratrans": {
+    "eraloc": {
       "command": "dotnet",
       "args": [
         "run",
@@ -11,7 +11,7 @@
         "--",
         "mcp",
         "--db",
-        "eratrans.db"
+        "eraloc.db"
       ]
     }
   }

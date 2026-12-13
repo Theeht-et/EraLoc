@@ -75,7 +75,7 @@ public sealed class TranslationLinterTests
     [Fact]
     public void SqliteStore_Commit_Rejects_Format_Defects_And_LintTranslations_Reports_Overflow()
     {
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eratrans_lint_test_{Guid.NewGuid():N}.db");
+        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_lint_test_{Guid.NewGuid():N}.db");
         try
         {
             using var store = new SqliteStore(dbPath);
@@ -152,7 +152,7 @@ public sealed class TranslationLinterTests
         var emptyIssues = TranslationLinter.ValidateCommit("テスト", "   ", "PRINTL");
         Assert.Contains(emptyIssues, i => i.Code == "EMPTY_TRANSLATION" && !string.IsNullOrWhiteSpace(i.Hint));
 
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eratrans_reject_meta_{Guid.NewGuid():N}.db");
+        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_reject_meta_{Guid.NewGuid():N}.db");
         try
         {
             using var store = new SqliteStore(dbPath);
@@ -234,7 +234,7 @@ public sealed class TranslationLinterTests
         Assert.Empty(longestMatch);
 
         // 4. 集成到 SqliteStore.LintTranslations
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eratrans_glossary_lint_{Guid.NewGuid():N}.db");
+        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_glossary_lint_{Guid.NewGuid():N}.db");
         try
         {
             using var store = new SqliteStore(dbPath);

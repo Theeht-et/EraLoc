@@ -13,7 +13,7 @@ public class P2EvolutionAndSafetyTests
     [Fact]
     public void SaveExtractionWithDiff_ReportsAddedPreservedObsoleteAndTmCandidates()
     {
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eratrans_p2_tm_{Guid.NewGuid():N}.db");
+        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_p2_tm_{Guid.NewGuid():N}.db");
         try
         {
             using var store = new SqliteStore(dbPath);
@@ -71,7 +71,7 @@ public class P2EvolutionAndSafetyTests
     [Fact]
     public void AstExtractor_LocksCrossFileLogicKeyStringsInPrintButtonAndComparisons()
     {
-        string gameDir = Path.Combine(Path.GetTempPath(), $"eratrans_p2_safety_{Guid.NewGuid():N}");
+        string gameDir = Path.Combine(Path.GetTempPath(), $"eraloc_p2_safety_{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(gameDir, "CSV"));
         Directory.CreateDirectory(Path.Combine(gameDir, "ERB"));
 
@@ -121,7 +121,7 @@ public class P2EvolutionAndSafetyTests
     [Fact]
     public void HeadlessRuntimeSession_AppliesI18nOverlayToOutputAndButtons()
     {
-        string gameDir = Path.Combine(Path.GetTempPath(), $"eratrans_p2_overlay_{Guid.NewGuid():N}");
+        string gameDir = Path.Combine(Path.GetTempPath(), $"eraloc_p2_overlay_{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(gameDir, "CSV"));
         Directory.CreateDirectory(Path.Combine(gameDir, "ERB"));
 
@@ -138,7 +138,7 @@ public class P2EvolutionAndSafetyTests
 
             string overlayJson = """
                 {
-                  "format": "eratrans-runtime-overlay",
+                  "format": "eraloc-runtime-overlay",
                   "globalStrings": {
                     "h1": { "o": "ようこそテストへ", "t": "欢迎来到测试" },
                     "h2": { "o": "[100] ゲーム開始", "t": "[100] 开始游戏" }

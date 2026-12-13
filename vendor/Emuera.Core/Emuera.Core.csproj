@@ -10,6 +10,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <!-- Suppress legacy platform/style/nullable warnings in vendored upstream Emuera source. -->
+    <NoWarn>$(NoWarn);CA1416;CS8981;CS8632;CS0472;CS0162;CS0164;SYSLIB0014</NoWarn>
     <!-- Core is the headless analysis assembly: no WinForms, no -windows TFM. -->
   </PropertyGroup>
 

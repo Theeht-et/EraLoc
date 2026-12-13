@@ -71,10 +71,10 @@ public sealed class EraHtmlAndCsvSpanTests
     [Fact]
     public void CsvExtractor_And_SourceWriteBack_Preserve_Column0_And_Comments_On_Duplicate_Text()
     {
-        string root = Path.Combine(Path.GetTempPath(), $"eratrans_csvspan_{Guid.NewGuid():N}");
+        string root = Path.Combine(Path.GetTempPath(), $"eraloc_csvspan_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB");
         string csvDir = Path.Combine(root, "CSV");
-        string outDir = Path.Combine(Path.GetTempPath(), $"eratrans_csvspan_out_{Guid.NewGuid():N}");
+        string outDir = Path.Combine(Path.GetTempPath(), $"eraloc_csvspan_out_{Guid.NewGuid():N}");
         Directory.CreateDirectory(erbDir);
         Directory.CreateDirectory(csvDir);
 

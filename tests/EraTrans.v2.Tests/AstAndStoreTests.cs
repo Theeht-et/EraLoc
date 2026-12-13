@@ -82,7 +82,7 @@ public sealed class AstAndStoreTests
 
         File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,体力\n");
 
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         string overlayPath = Path.Combine(root, "overlay.json");
 
         try
@@ -306,7 +306,7 @@ public sealed class AstAndStoreTests
             """);
         File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,体力\n");
 
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         string outPath = Path.Combine(root, "overlay.json");
 
         try
@@ -324,38 +324,38 @@ public sealed class AstAndStoreTests
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
             Assert.Equal(18, listResp["result"]!["tools"]!.AsArray().Count);
 
-            // 4. eratrans_init
+            // 4. eraloc_init
             string callInit = JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0",
                 id = 3,
                 method = "tools/call",
-                @params = new { name = "eratrans_init", arguments = new { gameDir = root, dbPath } }
+                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath } }
             });
             var rInit = JsonNode.Parse(server.ProcessLine(callInit)!)!;
             var initPayload = JsonNode.Parse(rInit["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.True(initPayload["ok"]!.GetValue<bool>());
             Assert.NotNull(initPayload["diagnostics"]);
 
-            // 5. eratrans_stats
+            // 5. eraloc_stats
             string callStats = JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0",
                 id = 4,
                 method = "tools/call",
-                @params = new { name = "eratrans_stats", arguments = new { dbPath } }
+                @params = new { name = "eraloc_stats", arguments = new { dbPath } }
             });
             var rStats = JsonNode.Parse(server.ProcessLine(callStats)!)!;
             var statsPayload = JsonNode.Parse(rStats["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.Equal(2, statsPayload["stats"]!["PendingUnique"]!.GetValue<int>());
 
-            // 6. eratrans_next_ir
+            // 6. eraloc_next_ir
             string callNext = JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0",
                 id = 5,
                 method = "tools/call",
-                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+                @params = new { name = "eraloc_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
             });
             var rNext = JsonNode.Parse(server.ProcessLine(callNext)!)!;
             var nextPayload = JsonNode.Parse(rNext["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
@@ -366,7 +366,7 @@ public sealed class AstAndStoreTests
             Assert.True(idMatch.Success, $"Could not find short ID for 体力 in IrPrompt: {irPrompt}");
             string csvId = idMatch.Groups[1].Value;
 
-            // 7. eratrans_commit_ir (no idMap needed!)
+            // 7. eraloc_commit_ir (no idMap needed!)
             string callCommit = JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0",
@@ -374,7 +374,7 @@ public sealed class AstAndStoreTests
                 method = "tools/call",
                 @params = new
                 {
-                    name = "eratrans_commit_ir",
+                    name = "eraloc_commit_ir",
                     arguments = new
                     {
                         dbPath,
@@ -388,13 +388,13 @@ public sealed class AstAndStoreTests
             Assert.True(commitPayload["ok"]!.GetValue<bool>());
             Assert.Equal(1, commitPayload["acceptedCount"]!.GetValue<int>());
 
-            // 8. eratrans_export
+            // 8. eraloc_export
             string callExport = JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0",
                 id = 7,
                 method = "tools/call",
-                @params = new { name = "eratrans_export", arguments = new { dbPath, outPath } }
+                @params = new { name = "eraloc_export", arguments = new { dbPath, outPath } }
             });
             var rExport = JsonNode.Parse(server.ProcessLine(callExport)!)!;
             var exportPayload = JsonNode.Parse(rExport["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
@@ -413,7 +413,7 @@ public sealed class AstAndStoreTests
         string json = """
             {
               "schemaVersion": 2,
-              "format": "eratrans-runtime-overlay",
+              "format": "eraloc-runtime-overlay",
               "entryCount": 2,
               "globalStrings": {
                 "h1": { "o": "ニューゲーム", "t": "新游戏" },
@@ -451,7 +451,7 @@ public sealed class AstAndStoreTests
             PRINTBUTTON "選択肢Ａ", 1
             """);
         File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,体力,\n");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
 
         try
         {
@@ -526,7 +526,7 @@ public sealed class AstAndStoreTests
             ENDIF
             """);
 
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         try
         {
             var bundle = new AstExtractor().ExtractFromGame(root);
@@ -554,7 +554,7 @@ public sealed class AstAndStoreTests
                 method = "tools/call",
                 @params = new
                 {
-                    name = "eratrans_glossary_upsert",
+                    name = "eraloc_glossary_upsert",
                     arguments = new
                     {
                         dbPath,
@@ -596,7 +596,7 @@ public sealed class AstAndStoreTests
             PRINTBUTTON @"%"1.　一人減らす　　",30,LEFT%%"(二人で開始)",40,RIGHT%", 1
             """);
         File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,体力\n");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
 
         try
         {
@@ -631,8 +631,8 @@ public sealed class AstAndStoreTests
     [Fact]
     public void SourceWriteBack_PreserveCsv_WritesBackCharaAndStr_WhilePreservingCoreTables_AndPassesEmueraVerifier()
     {
-        string root = Path.Combine(Path.GetTempPath(), $"eratrans_v2_safe_{Guid.NewGuid():N}");
-        string outDir = Path.Combine(Path.GetTempPath(), $"eratrans_v2_safe_out_{Guid.NewGuid():N}");
+        string root = Path.Combine(Path.GetTempPath(), $"eraloc_v2_safe_{Guid.NewGuid():N}");
+        string outDir = Path.Combine(Path.GetTempPath(), $"eraloc_v2_safe_out_{Guid.NewGuid():N}");
         string dbPath = Path.Combine(root, "test.db");
 
         try
@@ -885,7 +885,7 @@ public sealed class AstAndStoreTests
     {
         string root = Path.Combine(Path.GetTempPath(), $"era_mcp_heal_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB", "SYSTEM");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(erbDir);
 
         File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
@@ -902,14 +902,14 @@ public sealed class AstAndStoreTests
             server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 1, method = "tools/call",
-                @params = new { name = "eratrans_init", arguments = new { gameDir = root, dbPath } }
+                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath } }
             }));
 
             // Lease & commit both
             var rNext = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 2, method = "tools/call",
-                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+                @params = new { name = "eraloc_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
             }))!)!;
             var nextPayload = JsonNode.Parse(rNext["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             string batchId = nextPayload["payload"]!["BatchId"]!.GetValue<string>();
@@ -923,7 +923,7 @@ public sealed class AstAndStoreTests
                 jsonrpc = "2.0", id = 3, method = "tools/call",
                 @params = new
                 {
-                    name = "eratrans_commit_ir",
+                    name = "eraloc_commit_ir",
                     arguments = new
                     {
                         dbPath,
@@ -937,7 +937,7 @@ public sealed class AstAndStoreTests
             var rQuery = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 4, method = "tools/call",
-                @params = new { name = "eratrans_query_texts", arguments = new { dbPath, search = "第一个" } }
+                @params = new { name = "eraloc_query_texts", arguments = new { dbPath, search = "第一个" } }
             }))!)!;
             var queryPayload = JsonNode.Parse(rQuery["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.Equal(1, queryPayload["totalMatched"]!.GetValue<int>());
@@ -949,7 +949,7 @@ public sealed class AstAndStoreTests
                 jsonrpc = "2.0", id = 5, method = "tools/call",
                 @params = new
                 {
-                    name = "eratrans_update_text",
+                    name = "eraloc_update_text",
                     arguments = new { dbPath, textHash = hash1, translation = "精校第一条", stage = "Verified" }
                 }
             }))!)!;
@@ -960,14 +960,14 @@ public sealed class AstAndStoreTests
             var rBadStage = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 6, method = "tools/call",
-                @params = new { name = "eratrans_reset_texts", arguments = new { dbPath, relFile = "MAIN.ERB", fromStage = "Done" } }
+                @params = new { name = "eraloc_reset_texts", arguments = new { dbPath, relFile = "MAIN.ERB", fromStage = "Done" } }
             }))!)!;
             Assert.True(rBadStage["result"]!["isError"]!.GetValue<bool>());
 
             var rBadUpdate = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 7, method = "tools/call",
-                @params = new { name = "eratrans_update_text", arguments = new { dbPath, textHash = hash1, stage = "Verifiedd" } }
+                @params = new { name = "eraloc_update_text", arguments = new { dbPath, textHash = hash1, stage = "Verifiedd" } }
             }))!)!;
             Assert.True(rBadUpdate["result"]!["isError"]!.GetValue<bool>());
 
@@ -975,38 +975,38 @@ public sealed class AstAndStoreTests
             var rReset = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 8, method = "tools/call",
-                @params = new { name = "eratrans_reset_texts", arguments = new { dbPath, relFile = "MAIN.ERB" } }
+                @params = new { name = "eraloc_reset_texts", arguments = new { dbPath, relFile = "MAIN.ERB" } }
             }))!)!;
             var resetPayload = JsonNode.Parse(rReset["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.Equal(1, resetPayload["report"]!["ResetCount"]!.GetValue<int>());
             Assert.Equal(1, resetPayload["report"]!["SkippedVerifiedCount"]!.GetValue<int>());
 
-            // Lease remaining pending entry, partial-commit nothing (or release early via eratrans_release_batch)
+            // Lease remaining pending entry, partial-commit nothing (or release early via eraloc_release_batch)
             var rNext2 = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 9, method = "tools/call",
-                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+                @params = new { name = "eraloc_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
             }))!)!;
             string batch2 = JsonNode.Parse(rNext2["result"]!["content"]![0]!["text"]!.GetValue<string>())!["payload"]!["BatchId"]!.GetValue<string>();
 
             var rNextLocked = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 10, method = "tools/call",
-                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+                @params = new { name = "eraloc_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
             }))!)!;
             Assert.Null(JsonNode.Parse(rNextLocked["result"]!["content"]![0]!["text"]!.GetValue<string>())!["payload"]);
 
             var rRelease = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 11, method = "tools/call",
-                @params = new { name = "eratrans_release_batch", arguments = new { dbPath, batchId = batch2 } }
+                @params = new { name = "eraloc_release_batch", arguments = new { dbPath, batchId = batch2 } }
             }))!)!;
             Assert.True(JsonNode.Parse(rRelease["result"]!["content"]![0]!["text"]!.GetValue<string>())!["released"]!.GetValue<bool>());
 
             var rNextAfterRelease = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 12, method = "tools/call",
-                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+                @params = new { name = "eraloc_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
             }))!)!;
             Assert.NotNull(JsonNode.Parse(rNextAfterRelease["result"]!["content"]![0]!["text"]!.GetValue<string>())!["payload"]);
         }
@@ -1020,7 +1020,7 @@ public sealed class AstAndStoreTests
     public void ApplyWorkflow_ProtectsSourceDirectoryFromOverwriteUnlessExplicit()
     {
         string root = Path.Combine(Path.GetTempPath(), $"era_apply_guard_{Guid.NewGuid():N}");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(Path.Combine(root, "ERB"));
         File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), "@SYSTEM_TITLE\nPRINTL テスト\n");
 
@@ -1063,7 +1063,7 @@ public sealed class AstAndStoreTests
     {
         string root = Path.Combine(Path.GetTempPath(), $"era_mcp_p1_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB", "SYSTEM");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(erbDir);
 
         File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
@@ -1078,22 +1078,22 @@ public sealed class AstAndStoreTests
             server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 1, method = "tools/call",
-                @params = new { name = "eratrans_init", arguments = new { gameDir = root, dbPath } }
+                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath } }
             }));
 
             // 1. Invalid tier must return isError=true instead of silently falling back to L1_CoreSkeleton
             var rBadTier = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 2, method = "tools/call",
-                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L2" } }
+                @params = new { name = "eraloc_next_ir", arguments = new { dbPath, tier = "L2" } }
             }))!)!;
             Assert.True(rBadTier["result"]!["isError"]!.GetValue<bool>());
 
-            // 2. Lease valid batch and verify stats + eratrans_list_batches show active lease
+            // 2. Lease valid batch and verify stats + eraloc_list_batches show active lease
             var rNext = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 3, method = "tools/call",
-                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+                @params = new { name = "eraloc_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
             }))!)!;
             var nextPayload = JsonNode.Parse(rNext["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             string batchId = nextPayload["payload"]!["BatchId"]!.GetValue<string>();
@@ -1104,7 +1104,7 @@ public sealed class AstAndStoreTests
             var rStatsLeased = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 4, method = "tools/call",
-                @params = new { name = "eratrans_stats", arguments = new { dbPath } }
+                @params = new { name = "eraloc_stats", arguments = new { dbPath } }
             }))!)!;
             var statsLeased = JsonNode.Parse(rStatsLeased["result"]!["content"]![0]!["text"]!.GetValue<string>())!["stats"]!;
             Assert.Equal(1, statsLeased["ActiveLeasedBatches"]!.GetValue<int>());
@@ -1113,7 +1113,7 @@ public sealed class AstAndStoreTests
             var rListLeased = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 5, method = "tools/call",
-                @params = new { name = "eratrans_list_batches", arguments = new { dbPath, status = "leased" } }
+                @params = new { name = "eraloc_list_batches", arguments = new { dbPath, status = "leased" } }
             }))!)!;
             var listLeased = JsonNode.Parse(rListLeased["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.Equal(1, listLeased["count"]!.GetValue<int>());
@@ -1126,7 +1126,7 @@ public sealed class AstAndStoreTests
                 jsonrpc = "2.0", id = 6, method = "tools/call",
                 @params = new
                 {
-                    name = "eratrans_commit_ir",
+                    name = "eraloc_commit_ir",
                     arguments = new
                     {
                         dbPath,
@@ -1147,7 +1147,7 @@ public sealed class AstAndStoreTests
                 jsonrpc = "2.0", id = 7, method = "tools/call",
                 @params = new
                 {
-                    name = "eratrans_commit_ir",
+                    name = "eraloc_commit_ir",
                     arguments = new
                     {
                         dbPath,
@@ -1164,7 +1164,7 @@ public sealed class AstAndStoreTests
             var rStatsDone = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 8, method = "tools/call",
-                @params = new { name = "eratrans_stats", arguments = new { dbPath } }
+                @params = new { name = "eraloc_stats", arguments = new { dbPath } }
             }))!)!;
             var statsDone = JsonNode.Parse(rStatsDone["result"]!["content"]![0]!["text"]!.GetValue<string>())!["stats"]!;
             Assert.Equal(0, statsDone["ActiveLeasedBatches"]!.GetValue<int>());
@@ -1183,7 +1183,7 @@ public sealed class AstAndStoreTests
         string sysDir = Path.Combine(root, "ERB", "SYSTEM");
         string kojoDir = Path.Combine(root, "ERB", "KOJO", "K1");
         string csvDir = Path.Combine(root, "CSV");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(sysDir);
         Directory.CreateDirectory(kojoDir);
         Directory.CreateDirectory(csvDir);
@@ -1210,27 +1210,27 @@ public sealed class AstAndStoreTests
             server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 1, method = "tools/call",
-                @params = new { name = "eratrans_init", arguments = new { gameDir = root, dbPath } }
+                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath } }
             }));
 
             // Commit one item in SYSTEM/MAIN.ERB so we have mixed Translated + Pending
             var qRes = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 2, method = "tools/call",
-                @params = new { name = "eratrans_query_texts", arguments = new { dbPath, search = "タイトル一行目" } }
+                @params = new { name = "eraloc_query_texts", arguments = new { dbPath, search = "タイトル一行目" } }
             }))!)!;
             string hash1 = JsonNode.Parse(qRes["result"]!["content"]![0]!["text"]!.GetValue<string>())!["items"]![0]!["TextHash"]!.GetValue<string>();
             server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 3, method = "tools/call",
-                @params = new { name = "eratrans_update_text", arguments = new { dbPath, textHash = hash1, translation = "标题第一行" } }
+                @params = new { name = "eraloc_update_text", arguments = new { dbPath, textHash = hash1, translation = "标题第一行" } }
             }));
 
-            // 1. eratrans_progress_by_file per-file and grouped by depth=2
+            // 1. eraloc_progress_by_file per-file and grouped by depth=2
             var rProgFile = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 4, method = "tools/call",
-                @params = new { name = "eratrans_progress_by_file", arguments = new { dbPath, onlyPending = true } }
+                @params = new { name = "eraloc_progress_by_file", arguments = new { dbPath, onlyPending = true } }
             }))!)!;
             var progFilePayload = JsonNode.Parse(rProgFile["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.Equal(2, progFilePayload["count"]!.GetValue<int>());
@@ -1238,18 +1238,18 @@ public sealed class AstAndStoreTests
             var rProgDir = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 5, method = "tools/call",
-                @params = new { name = "eratrans_progress_by_file", arguments = new { dbPath, groupDepth = 2 } }
+                @params = new { name = "eraloc_progress_by_file", arguments = new { dbPath, groupDepth = 2 } }
             }))!)!;
             var progDirPayload = JsonNode.Parse(rProgDir["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             var dirPaths = progDirPayload["files"]!.AsArray().Select(n => n!["Path"]!.GetValue<string>()).ToList();
             Assert.Contains("ERB/KOJO", dirPaths);
             Assert.Contains("ERB/SYSTEM", dirPaths);
 
-            // 2. eratrans_inspect_context returns sequential translated + pending items
+            // 2. eraloc_inspect_context returns sequential translated + pending items
             var rCtx = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 6, method = "tools/call",
-                @params = new { name = "eratrans_inspect_context", arguments = new { dbPath, funcName = "SYSTEM_TITLE", aroundLine = 2, window = 2 } }
+                @params = new { name = "eraloc_inspect_context", arguments = new { dbPath, funcName = "SYSTEM_TITLE", aroundLine = 2, window = 2 } }
             }))!)!;
             var ctxPayload = JsonNode.Parse(rCtx["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             var ctxItems = ctxPayload["items"]!.AsArray();
@@ -1260,11 +1260,11 @@ public sealed class AstAndStoreTests
             Assert.Equal("タイトル二行目", ctxItems[1]!["Original"]!.GetValue<string>());
             Assert.Equal("Pending", ctxItems[1]!["Stage"]!.GetValue<string>());
 
-            // 3. eratrans_run_batch preset smoke mode (no cases required!)
+            // 3. eraloc_run_batch preset smoke mode (no cases required!)
             var rSmoke = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 7, method = "tools/call",
-                @params = new { name = "eratrans_run_batch", arguments = new { gameDir = root } }
+                @params = new { name = "eraloc_run_batch", arguments = new { gameDir = root } }
             }))!)!;
             var smokePayload = JsonNode.Parse(rSmoke["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.True(smokePayload["ok"]!.GetValue<bool>());

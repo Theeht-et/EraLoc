@@ -133,7 +133,7 @@ public sealed class Phase3BatchAndVectorTests
         try
         {
             CreateSyntheticBenchGame(root);
-            var server = new McpServer(Path.Combine(root, "eratrans.db"));
+            var server = new McpServer(Path.Combine(root, "eraloc.db"));
 
             string batchReq = JsonSerializer.Serialize(new
             {
@@ -142,7 +142,7 @@ public sealed class Phase3BatchAndVectorTests
                 method = "tools/call",
                 @params = new
                 {
-                    name = "eratrans_run_batch",
+                    name = "eraloc_run_batch",
                     arguments = new
                     {
                         gameDir = root,

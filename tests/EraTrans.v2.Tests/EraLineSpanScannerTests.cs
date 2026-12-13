@@ -79,10 +79,10 @@ public sealed class EraLineSpanScannerTests
     [Fact]
     public void AstExtractor_And_SourceWriteBack_Roundtrip_Duplicate_Button_Text_Accurately()
     {
-        string root = Path.Combine(Path.GetTempPath(), $"eratrans_span_{Guid.NewGuid():N}");
+        string root = Path.Combine(Path.GetTempPath(), $"eraloc_span_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB");
         string csvDir = Path.Combine(root, "CSV");
-        string outDir = Path.Combine(Path.GetTempPath(), $"eratrans_span_out_{Guid.NewGuid():N}");
+        string outDir = Path.Combine(Path.GetTempPath(), $"eraloc_span_out_{Guid.NewGuid():N}");
         Directory.CreateDirectory(erbDir);
         Directory.CreateDirectory(csvDir);
 
@@ -188,10 +188,10 @@ public sealed class EraLineSpanScannerTests
     [Fact]
     public void SubSegment_AbsoluteSpans_Enable_Partial_Line_WriteBack_Preserving_Form_Syntax()
     {
-        string root = Path.Combine(Path.GetTempPath(), $"eratrans_subspan_{Guid.NewGuid():N}");
+        string root = Path.Combine(Path.GetTempPath(), $"eraloc_subspan_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB");
         string csvDir = Path.Combine(root, "CSV");
-        string outDir = Path.Combine(Path.GetTempPath(), $"eratrans_subspan_out_{Guid.NewGuid():N}");
+        string outDir = Path.Combine(Path.GetTempPath(), $"eraloc_subspan_out_{Guid.NewGuid():N}");
         Directory.CreateDirectory(erbDir);
         Directory.CreateDirectory(csvDir);
 
@@ -263,7 +263,7 @@ public sealed class EraLineSpanScannerTests
     [Fact]
     public void AstExtractor_Skips_Concatenated_NonLiteral_PrintButton_And_HtmlPrint()
     {
-        string root = Path.Combine(Path.GetTempPath(), $"eratrans_concat_{Guid.NewGuid():N}");
+        string root = Path.Combine(Path.GetTempPath(), $"eraloc_concat_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB");
         string csvDir = Path.Combine(root, "CSV");
         Directory.CreateDirectory(erbDir);

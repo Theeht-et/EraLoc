@@ -18,7 +18,7 @@ public sealed class PrunedIrChunkingTests
         string root = Path.Combine(Path.GetTempPath(), $"era_ir_chunk_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB", "SYSTEM");
         string csvDir = Path.Combine(root, "CSV");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(erbDir);
         Directory.CreateDirectory(csvDir);
 
@@ -99,7 +99,7 @@ public sealed class PrunedIrChunkingTests
         string root = Path.Combine(Path.GetTempPath(), $"era_partial_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB", "SYSTEM");
         string csvDir = Path.Combine(root, "CSV");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(erbDir);
         Directory.CreateDirectory(csvDir);
 
@@ -158,7 +158,7 @@ public sealed class PrunedIrChunkingTests
     {
         string root = Path.Combine(Path.GetTempPath(), $"era_ir_ergo_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB", "SYSTEM");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(erbDir);
 
         File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
@@ -198,7 +198,7 @@ public sealed class PrunedIrChunkingTests
         string root = Path.Combine(Path.GetTempPath(), $"era_ir_shortid_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB", "SYSTEM");
         string csvDir = Path.Combine(root, "CSV");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(erbDir);
         Directory.CreateDirectory(csvDir);
 
@@ -276,7 +276,7 @@ public sealed class PrunedIrChunkingTests
         string root = Path.Combine(Path.GetTempPath(), $"era_csvfirst_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB", "SHOP");
         string csvDir = Path.Combine(root, "CSV");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(erbDir);
         Directory.CreateDirectory(csvDir);
 
@@ -310,7 +310,7 @@ public sealed class PrunedIrChunkingTests
     {
         string root = Path.Combine(Path.GetTempPath(), $"era_nocsvfirst_{Guid.NewGuid():N}");
         string csvDir = Path.Combine(root, "CSV");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(csvDir);
 
         File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,親密\n");
@@ -339,7 +339,7 @@ public sealed class PrunedIrChunkingTests
         string root = Path.Combine(Path.GetTempPath(), $"era_samebatch_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB");
         string csvDir = Path.Combine(root, "CSV");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(erbDir);
         Directory.CreateDirectory(csvDir);
 
@@ -380,7 +380,7 @@ public sealed class PrunedIrChunkingTests
     {
         string root = Path.Combine(Path.GetTempPath(), $"era_ir_conc_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB", "SYSTEM");
-        string dbPath = Path.Combine(root, "eratrans.db");
+        string dbPath = Path.Combine(root, "eraloc.db");
         Directory.CreateDirectory(erbDir);
 
         var sb = new System.Text.StringBuilder();
