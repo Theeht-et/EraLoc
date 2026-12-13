@@ -23,35 +23,33 @@ public static partial class EraTextUtils
     [GeneratedRegex(@"""[^""]*""")]
     private static partial Regex QuotedLiteralInPlaceholderRegex();
 
-    public static string[] ReadGameLines(string path)
+    public static string ReadGameText(string path)
     {
         byte[] bytes = File.ReadAllBytes(path);
-        string content;
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
         {
-            content = Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
         }
-        else if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
         {
-            content = Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+            return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
         }
-        else if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
         {
-            content = Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+            return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
         }
-        else
+        try
         {
-            try
-            {
-                content = StrictUtf8.GetString(bytes);
-            }
-            catch (DecoderFallbackException)
-            {
-                content = Encoding.GetEncoding(932).GetString(bytes);
-            }
+            return StrictUtf8.GetString(bytes);
         }
-        return content.Split(["\r\n", "\n"], StringSplitOptions.None);
+        catch (DecoderFallbackException)
+        {
+            return Encoding.GetEncoding(932).GetString(bytes);
+        }
     }
+
+    public static string[] ReadGameLines(string path) =>
+        ReadGameText(path).Split(["\r\n", "\n"], StringSplitOptions.None);
 
     public static string ResolveSubDir(string root, string target)
     {
