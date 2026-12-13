@@ -247,6 +247,104 @@ public sealed class AgentNativeDiagnosticsTests
         }
     }
 
+    [Fact]
+    public void McpServer_SetCallRules_AllowsSpecifiedArgsAndBlocksReviewedFunctions()
+    {
+        string root = CreateTempDir("eraloc_callrules_");
+        string dbPath = Path.Combine(root, "eraloc.db");
+
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "CSV"));
+            Directory.CreateDirectory(Path.Combine(root, "ERB"));
+
+            File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "コード,1\nタイトル,テスト\n");
+            File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                CALL ASK_MULTI("はい", "いいえ")
+                CALL COLOR_PRINT("左", "赤い文字", "0xFF0000", "青い文字", "0x0000FF")
+                CALL FUCK("対象", "内部処理文字列")
+                WAIT
+                QUIT
+
+                @ASK_MULTI(ARGS:0, ARGS:1)
+                #DIMS ARGS, 2
+                IF ARGS:0 != ""
+                    PRINTBUTTON ARGS:0, 0
+                ENDIF
+                IF ARGS:1 != ""
+                    PRINTBUTTON ARGS:1, 1
+                ENDIF
+                RETURN 0
+
+                @COLOR_PRINT(OPT = "", TXT0 = "", COL0 = "", TXT1 = "", COL1 = "")
+                #DIMS OPT
+                #DIMS TXT0
+                #DIMS COL0
+                #DIMS TXT1
+                #DIMS COL1
+                PRINTFORML %TXT0% %TXT1%
+                RETURN 0
+
+                @FUCK(TARGET_ARG, LOGIC_STR)
+                #DIMS TARGET_ARG
+                #DIMS LOGIC_STR
+                LOCALS = %LOGIC_STR%
+                RETURN 0
+                """);
+
+            var server = new McpServer(dbPath);
+
+            // Initial extraction: ASK_MULTI (IF check), COLOR_PRINT (unresolved/partial), FUCK (internal logic)
+            var init1 = CallTool(server, 1, "eraloc_init", new { gameDir = root, dbPath });
+            Assert.True(init1["ok"]!.GetValue<bool>());
+
+            var qBefore = CallTool(server, 2, "eraloc_query_texts", new { dbPath, search = "はい" });
+            Assert.Equal(0, qBefore["totalMatched"]!.GetValue<int>());
+
+            // Agent inspects definitions via eraloc_read_source and configures CALL rules
+            var setResp = CallTool(server, 3, "eraloc_set_call_rules", new
+            {
+                dbPath,
+                gameDir = root,
+                rules = new object[]
+                {
+                    new { funcName = "ASK_MULTI", mode = "Allow", note = "Menu button labels" },
+                    new { funcName = "COLOR_PRINT", mode = "Allow", argIndices = new[] { 1, 3 }, note = "Odd args are colored display text; arg 0 is alignment option" },
+                    new { funcName = "FUCK", mode = "Block", note = "Internal logic parameters" }
+                }
+            });
+
+            Assert.True(setResp["ok"]!.GetValue<bool>());
+            Assert.True(setResp["reextracted"]!.GetValue<bool>());
+            Assert.Equal(3, setResp["rules"]!.AsArray().Count);
+
+            // ASK_MULTI args extracted
+            var qAsk = CallTool(server, 4, "eraloc_query_texts", new { dbPath, search = "はい" });
+            Assert.Equal(1, qAsk["totalMatched"]!.GetValue<int>());
+
+            // COLOR_PRINT odd args extracted, arg 0 ("左") NOT extracted
+            var qColorText = CallTool(server, 5, "eraloc_query_texts", new { dbPath, search = "赤い文字" });
+            Assert.Equal(1, qColorText["totalMatched"]!.GetValue<int>());
+            var qColorOpt = CallTool(server, 6, "eraloc_query_texts", new { dbPath, search = "左" });
+            Assert.Equal(0, qColorOpt["totalMatched"]!.GetValue<int>());
+
+            // FUCK blocked and absent from TopUnresolvedCalls
+            var qFuck = CallTool(server, 7, "eraloc_query_texts", new { dbPath, search = "内部処理文字列" });
+            Assert.Equal(0, qFuck["totalMatched"]!.GetValue<int>());
+
+            var diagResp = CallTool(server, 8, "eraloc_diagnostics", new { dbPath, includeIgnored = false });
+            var diagReport = diagResp["report"]!;
+            Assert.Equal(3, diagReport["ActiveCallRules"]!.AsArray().Count);
+            var topUnresolved = diagReport["ExtractionDiagnostics"]!["TopUnresolvedCalls"]!.AsArray();
+            Assert.DoesNotContain(topUnresolved, u => string.Equals(u!["FuncName"]!.GetValue<string>(), "FUCK", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
     private static JsonNode CallTool(McpServer server, int id, string name, object arguments)
     {
         string req = JsonSerializer.Serialize(new
