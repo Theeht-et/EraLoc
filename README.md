@@ -1,8 +1,7 @@
-# EraLoc（AI-Agent Native ERA Localization）
+# EraLoc
 
 面向 Emuera / ERA 游戏的本地化工具，同时支持命令行与 AI Agent（MCP）调用，基于 .NET 10 + SQLite + `Emuera.Core` AST 构建。
 
-> 命令行可执行文件与 MCP 服务名称保持为 `eratrans`（兼容现有 `.mcp.json` 与自动化脚本）。
 
 ## 核心功能
 
@@ -20,5 +19,5 @@
 
 ## 快速开始
 
-- **AI Agent（Cursor / Claude Code / Codex / Gemini CLI 等）**：仓库根目录已内置 `.mcp.json` 与 `AGENTS.md`，打开仓库即可通过 `eratrans` MCP 服务按“查看进度与术语（`eratrans_progress_by_file` / `eratrans_next_ir`）→ 并发提交与自愈（`eratrans_commit_ir` / `eratrans_inspect_context`）→ 源码回写与冒烟验证（`eratrans_apply` / `eratrans_run_batch`）”流程使用。
-- **无人值守批量翻译**：使用 `eratrans translate --db eratrans.db --tier L1_CoreSkeleton --api-base ... --api-key ... --model ... --concurrency 4`（支持 `--dry-run` 与 `--no-csv-first`）。
+- **AI Agent（Cursor / Claude Code / Codex / Gemini CLI 等）**：仓库根目录已内置 `.mcp.json` 与 `AGENTS.md`，打开仓库即可通过 `eraloc` MCP 服务按“查看进度与术语（`eraloc_progress_by_file` / `eraloc_next_ir`）→ 并发提交与自愈（`eraloc_commit_ir` / `eraloc_inspect_context`）→ 源码回写与冒烟验证（`eraloc_apply` / `eraloc_run_batch`）”流程使用。
+- **无人值守批量翻译**：使用 `eraloc translate --db eraloc.db --tier L1_CoreSkeleton --api-base ... --api-key ... --model ... --concurrency 4`（支持 `--dry-run` 与 `--no-csv-first`）。
