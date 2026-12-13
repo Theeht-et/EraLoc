@@ -114,6 +114,7 @@ public sealed partial class McpServer
                 "eraloc_read_source" => CallReadSource(args),
                 "eraloc_scan_unextracted" => CallScanUnextracted(args),
                 "eraloc_diagnostics" => CallDiagnostics(args),
+                "eraloc_set_call_rules" => CallSetCallRules(args),
                 _ => throw new ArgumentException($"Unknown tool: {toolName}")
             };
 
@@ -437,6 +438,18 @@ public sealed partial class McpServer
         using var store = new SqliteStore(dbPath);
         var report = store.GetDiagnosticsReport(includeIgnored, includeL0, search, limit, offset);
         return new { ok = true, dbPath, report };
+    }
+
+    private object CallSetCallRules(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        var rulesNode = args["rules"]
+            ?? throw new ArgumentException("Missing required argument: rules");
+        var rules = JsonSerializer.Deserialize<List<CallRule>>(rulesNode.ToJsonString(), AgentTranslationDefaults.JsonOpts) ?? [];
+        bool merge = args["merge"]?.GetValue<bool>() ?? true;
+        string? gameDir = args["gameDir"]?.GetValue<string>();
+
+        return HostWorkflows.SetCallRules(dbPath, rules, merge, gameDir);
     }
 
     private static string MakeError(JsonNode? id, int code, string message) =>
