@@ -469,7 +469,7 @@ public static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-            EraTrans v2 — AI-Agent Native ERA Localization Tool
+            EraLoc — Emuera/ERA Localization Tool (CLI & MCP)
             Commands:
               init      --game <dir> --db <path>     Analyze call graph & extract deduplicated SQLite DB
               stats     --db <path>                  Show L0-L3 translation progress statistics
