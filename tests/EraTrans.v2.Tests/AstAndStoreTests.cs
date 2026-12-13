@@ -252,7 +252,7 @@ public sealed class AstAndStoreTests
     {
         Assert.Equal(TranslationTier.L1_CoreSkeleton, AstExtractor.ClassifyTier("ERB/ANY_NAME.ERB", true, skeletonDepth: 0));
         Assert.Equal(TranslationTier.L1_CoreSkeleton, AstExtractor.ClassifyTier("ERB/OPENING.ERB", true, skeletonDepth: 2));
-        Assert.Equal(TranslationTier.L2_ReachableGameplay, AstExtractor.ClassifyTier("ERB/SYSTEM/NEWGAME.ERB", true, skeletonDepth: 3));
+        Assert.Equal(TranslationTier.L1_CoreSkeleton, AstExtractor.ClassifyTier("ERB/SYSTEM/NEWGAME.ERB", true, skeletonDepth: 3));
         Assert.Equal(TranslationTier.L2_ReachableGameplay, AstExtractor.ClassifyTier("ERB/SHOP/SHOP.ERB", true, skeletonDepth: null));
         Assert.Equal(TranslationTier.L2_ReachableGameplay, AstExtractor.ClassifyTier("ERB/DEBUG/CONFIG/CONFIG_DATA_EDIT.ERB", true, skeletonDepth: 1));
         Assert.Equal(TranslationTier.L3_BulkContentAndKojo, AstExtractor.ClassifyTier("ERB/KOJO/K1.ERB", true, skeletonDepth: 1));
@@ -264,15 +264,19 @@ public sealed class AstAndStoreTests
     {
         var allFuncs = new[]
         {
-            "EVENTFIRST", "MASTER_MAKE", "SET_MASTER_NAME", "DEEP_SCENE",
+            "EVENTFIRST", "MASTER_MAKE", "SET_MASTER_NAME", "DEEP_OPENING_SCENE",
+            "SHOW_SHOP", "SHOP_MENU", "SHOP_HELPER", "SHOP_GAMEPLAY_DEEP",
             "EVENTTURNEND", "NIGHT_EVENT",
             "SCENARIO_1", "SCENARIO_2", "SCENARIO_3", "SCENARIO_4", "SCENARIO_5", "SCENARIO_6"
         };
         var callEdges = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
         {
-            ["EVENTFIRST"] = new(StringComparer.OrdinalIgnoreCase) { "MASTER_MAKE" },
+            ["EVENTFIRST"] = new(StringComparer.OrdinalIgnoreCase) { "MASTER_MAKE", "SHOW_SHOP" },
             ["MASTER_MAKE"] = new(StringComparer.OrdinalIgnoreCase) { "SET_MASTER_NAME" },
-            ["SET_MASTER_NAME"] = new(StringComparer.OrdinalIgnoreCase) { "DEEP_SCENE" },
+            ["SET_MASTER_NAME"] = new(StringComparer.OrdinalIgnoreCase) { "DEEP_OPENING_SCENE" },
+            ["SHOW_SHOP"] = new(StringComparer.OrdinalIgnoreCase) { "SHOP_MENU" },
+            ["SHOP_MENU"] = new(StringComparer.OrdinalIgnoreCase) { "SHOP_HELPER" },
+            ["SHOP_HELPER"] = new(StringComparer.OrdinalIgnoreCase) { "SHOP_GAMEPLAY_DEEP" },
             ["EVENTTURNEND"] = new(StringComparer.OrdinalIgnoreCase) { "NIGHT_EVENT" }
         };
         var dynPrefixes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
@@ -282,13 +286,83 @@ public sealed class AstAndStoreTests
 
         var depths = AstExtractor.ComputeSkeletonDepths(allFuncs, callEdges, dynPrefixes);
 
+        // Opening closure is unbounded up to shop boundary
         Assert.Equal(0, depths["EVENTFIRST"]);
         Assert.Equal(1, depths["MASTER_MAKE"]);
         Assert.Equal(2, depths["SET_MASTER_NAME"]);
-        Assert.False(depths.ContainsKey("DEEP_SCENE"));
+        Assert.Equal(3, depths["DEEP_OPENING_SCENE"]);
+
+        // Shop loop remains bounded to maxDepth = 2
+        Assert.Equal(0, depths["SHOW_SHOP"]);
+        Assert.Equal(1, depths["SHOP_MENU"]);
+        Assert.Equal(2, depths["SHOP_HELPER"]);
+        Assert.False(depths.ContainsKey("SHOP_GAMEPLAY_DEEP"));
+
         Assert.False(depths.ContainsKey("EVENTTURNEND"));
         Assert.False(depths.ContainsKey("NIGHT_EVENT"));
         Assert.False(depths.ContainsKey("SCENARIO_1"));
+    }
+
+    [Fact]
+    public void AstExtractor_OpeningClosure_ExpressionCall_ResultsDisplay_And_CharaNames()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"eraloc_t1_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "CSV"));
+        Directory.CreateDirectory(Path.Combine(root, "ERB"));
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "タイトル,テスト\n");
+            File.WriteAllText(Path.Combine(root, "CSV", "Chara1.csv"), "番号,1\n名前,早苗\n呼び名,早苗ちゃん\nCSTR,0,長い紹介文\n");
+            File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                CALL EVENTFIRST
+
+                @EVENTFIRST
+                CALL OPENING_1
+
+                @OPENING_1
+                CALL OPENING_2
+
+                @OPENING_2
+                CALL OPENING_3
+
+                @OPENING_3
+                PRINTFORML 服装：%MASTER_CLOTHES_NAME()%
+                PRINTFORML 口上：%RESULTS:1%
+
+                @MASTER_CLOTHES_NAME
+                #FUNCTIONS
+                RETURNF "神官セット"
+
+                @M_KOJO_K1_1
+                RESULTS = _早苗追加
+                RESULTS:1 = 別人版（押し倒され好き向け）
+                RETURN 1
+                """);
+
+            var bundle = new AstExtractor().ExtractFromGame(root);
+
+            var fOpen3 = Assert.Single(bundle.Functions, f => f.FuncName == "OPENING_3");
+            Assert.Equal(TranslationTier.L1_CoreSkeleton, fOpen3.Tier);
+
+            var fClothes = Assert.Single(bundle.Functions, f => f.FuncName == "MASTER_CLOTHES_NAME");
+            Assert.True(fClothes.IsReachable);
+            Assert.Equal(TranslationTier.L1_CoreSkeleton, fClothes.Tier);
+
+            Assert.Contains(bundle.Items, i => i.Original == "神官セット" && i.Tier == TranslationTier.L1_CoreSkeleton);
+            Assert.Contains(bundle.Items, i => i.Original == "別人版（押し倒され好き向け）");
+            Assert.DoesNotContain(bundle.Items, i => i.Original == "_早苗追加");
+
+            var charaName = Assert.Single(bundle.Items, i => i.Original == "早苗" && i.CsvField == "CHARA:1:NAME");
+            Assert.Equal(TranslationTier.L1_CoreSkeleton, charaName.Tier);
+
+            var charaCstr = Assert.Single(bundle.Items, i => i.Original == "長い紹介文" && i.CsvField == "CHARA:1:CSTR:0");
+            Assert.Equal(TranslationTier.L3_BulkContentAndKojo, charaCstr.Tier);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]

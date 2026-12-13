@@ -189,7 +189,7 @@ public static partial class EraTextUtils
             return TranslationTier.L2_ReachableGameplay;
         }
 
-        if (skeletonDepth is int depth && depth <= CoreSkeletonMaxDepth)
+        if (skeletonDepth is int)
         {
             return TranslationTier.L1_CoreSkeleton;
         }

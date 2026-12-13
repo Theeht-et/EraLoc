@@ -329,12 +329,28 @@ internal static class AstDataflowAnalyzer
             }
         }
 
-        // 7. Build SafeAssignSpans (for LOCALS/RESULTS/TSTR assignments flowing to UI_SINK and NOT KEY_SINK)
+        // 7a. Identify global RESULTS:N (N >= 1) keys that appear in UI_SINK and never in KEY_SINK across the project
+        var globalUiResultsKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var globalKeyResultsKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, node) in uiSinks)
+        {
+            if (IsIndexedResultsDisplayKey(node))
+                globalUiResultsKeys.Add(node);
+        }
+        foreach (var (_, node) in keySinks)
+        {
+            if (IsIndexedResultsDisplayKey(node))
+                globalKeyResultsKeys.Add(node);
+        }
+        globalUiResultsKeys.ExceptWith(globalKeyResultsKeys);
+
+        // 7b. Build SafeAssignSpans (for LOCALS/RESULTS/TSTR assignments flowing to UI_SINK and NOT KEY_SINK)
         var safeAssignSpans = new Dictionary<string, Dictionary<int, List<AstSpanItem>>>(StringComparer.OrdinalIgnoreCase);
         foreach (var (fn, destKey, lineNo, rhs, rawLine) in assignCandidates)
         {
             var destNode = (fn, destKey);
-            if (!uiSinks.Contains(destNode) || keySinks.Contains(destNode))
+            bool isUiSafe = uiSinks.Contains(destNode) || globalUiResultsKeys.Contains(destKey);
+            if (!isUiSafe || keySinks.Contains(destNode))
                 continue;
 
             var spans = ExtractAssignLiteralSpans(rhs, rawLine, stringReturnFuncs.Contains(fn) ? "RETURNF_LOCAL" : "SAFE_ASSIGN");
@@ -827,7 +843,7 @@ internal static class AstDataflowAnalyzer
         _ => false
     };
 
-    private static IEnumerable<AExpression> EnumerateArgumentExpressions(Argument? arg)
+    internal static IEnumerable<AExpression> EnumerateArgumentExpressions(Argument? arg)
     {
         switch (arg)
         {
@@ -868,7 +884,30 @@ internal static class AstDataflowAnalyzer
                     if (ce?.RightTerm != null) yield return ce.RightTerm;
                 }
                 break;
+            case SpCallArgment sca:
+                if (sca.FuncnameTerm != null) yield return sca.FuncnameTerm;
+                if (sca.UDFArgument?.Arguments != null)
+                    foreach (var t in sca.UDFArgument.Arguments)
+                        if (t != null) yield return t;
+                if (sca.RowArgs != null)
+                    foreach (var t in sca.RowArgs)
+                        if (t != null) yield return t;
+                break;
+            case SpCallFArgment scfa:
+                if (scfa.FuncnameTerm != null) yield return scfa.FuncnameTerm;
+                if (scfa.RowArgs != null)
+                    foreach (var t in scfa.RowArgs)
+                        if (t != null) yield return t;
+                break;
         }
+    }
+
+    private static bool IsIndexedResultsDisplayKey(string node)
+    {
+        if (!node.StartsWith("RESULTS:", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string idx = node["RESULTS:".Length..];
+        return int.TryParse(idx, out int n) && n >= 1;
     }
 
     private static string GetVarKey(VariableTerm vt)

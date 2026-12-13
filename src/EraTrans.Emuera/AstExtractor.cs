@@ -3,6 +3,8 @@ using System.Text.RegularExpressions;
 using EraTrans.Core.Models;
 using EraTrans.Core.Text;
 using MinorShift.Emuera.Analysis;
+using MinorShift.Emuera.Headless;
+using MinorShift.Emuera.Runtime.Script.Statements.Variable;
 using MinorShift.Emuera.Runtime.Script.Data;
 using MinorShift.Emuera.Runtime.Script.Statements;
 using MinorShift.Emuera.Runtime.Script.Statements.Expression;
@@ -22,9 +24,13 @@ public sealed partial class AstExtractor
 
     private static readonly string[] EntryPrefixes = ["EVENT", "COM", "ABLUP", "SHOW_", "USER", "SYSTEM_"];
 
-    private static readonly HashSet<string> CoreSkeletonRoots = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> OpeningSkeletonRoots = new(StringComparer.OrdinalIgnoreCase)
     {
-        "SYSTEM_TITLE", "TITLE_LOADGAME", "EVENTFIRST", "EVENTLOAD",
+        "SYSTEM_TITLE", "TITLE_LOADGAME", "EVENTFIRST", "EVENTLOAD"
+    };
+
+    private static readonly HashSet<string> ShopLoopSkeletonRoots = new(StringComparer.OrdinalIgnoreCase)
+    {
         "SHOW_SHOP", "USERSHOP", "SHOW_USERCOM", "USERCOM", "SYSTEM_AUTOSAVE"
     };
 
@@ -298,7 +304,16 @@ public sealed partial class AstExtractor
                 LogicalLine? cur = label.NextLine;
                 while (cur != null && cur is not NullLine && cur is not FunctionLabelLine)
                 {
-                    if (cur is not InstructionLine instr || instr.Position == null)
+                    if (cur is InstructionLine instr || instr.Position == null)
+                    {
+                        if (cur is not InstructionLine ii || ii.Position == null)
+                        {
+                            cur = cur.NextLine;
+                            continue;
+                        }
+                        instr = ii;
+                    }
+                    else
                     {
                         cur = cur.NextLine;
                         continue;
@@ -599,6 +614,11 @@ public sealed partial class AstExtractor
             }
         }
 
+        foreach (var expr in AstDataflowAnalyzer.EnumerateArgumentExpressions(instr.Argument))
+        {
+            CollectExpressionCallTargets(expr, targets);
+        }
+
         if (!string.IsNullOrWhiteSpace(rawLine))
         {
             string trimmed = rawLine.Trim();
@@ -613,6 +633,52 @@ public sealed partial class AstExtractor
                 if (cm.Success)
                     targets.Add(cm.Groups[1].Value);
             }
+        }
+    }
+
+    private static void CollectExpressionCallTargets(AExpression expr, HashSet<string> targets)
+    {
+        switch (expr)
+        {
+            case SuperUserDefinedMethodTerm udm:
+                string? callee = udm.Call?.TopLabel?.LabelName;
+                if (!string.IsNullOrEmpty(callee))
+                    targets.Add(callee);
+                if (udm.Argument?.Arguments != null)
+                {
+                    foreach (var a in udm.Argument.Arguments)
+                    {
+                        if (a != null)
+                            CollectExpressionCallTargets(a, targets);
+                    }
+                }
+                break;
+
+            case StrFormTerm sf:
+                var (_, sfTerms) = AstBridge.InspectStrForm(sf.StrForm);
+                foreach (var t in sfTerms)
+                {
+                    if (t != null)
+                        CollectExpressionCallTargets(t, targets);
+                }
+                break;
+
+            case FunctionMethodTerm fm:
+                var (_, _, _, fmArgs) = AstBridge.InspectFunctionMethod(fm);
+                foreach (var a in fmArgs)
+                {
+                    if (a != null)
+                        CollectExpressionCallTargets(a, targets);
+                }
+                break;
+
+            case VariableTerm vt:
+                foreach (var a in AstBridge.InspectVariableArgs(vt))
+                {
+                    if (a != null)
+                        CollectExpressionCallTargets(a, targets);
+                }
+                break;
         }
     }
 
@@ -810,9 +876,12 @@ public sealed partial class AstExtractor
             }
         }
 
+        // Phase 1: Full opening-flow closure (SYSTEM_TITLE / TITLE_LOADGAME / EVENTFIRST / EVENTLOAD)
+        // Expands without depth cutoff so deep opening/character-creation menus stay T1,
+        // but stops at ShopLoopSkeletonRoots so opening doesn't spill into L2 gameplay.
         foreach (string fn in funcSet)
         {
-            if (CoreSkeletonRoots.Contains(fn) && depths.TryAdd(fn, 0))
+            if (OpeningSkeletonRoots.Contains(fn) && depths.TryAdd(fn, 0))
                 queue.Enqueue(fn);
         }
 
@@ -820,14 +889,59 @@ public sealed partial class AstExtractor
         {
             string cur = queue.Dequeue();
             int curDepth = depths[cur];
-            if (curDepth >= maxDepth) continue;
+
+            void TryEnqueueOpening(string nxt)
+            {
+                if (!funcSet.Contains(nxt)) return;
+                if (ShopLoopSkeletonRoots.Contains(nxt))
+                {
+                    depths.TryAdd(nxt, 0);
+                    return;
+                }
+                if (depths.TryAdd(nxt, curDepth + 1))
+                    queue.Enqueue(nxt);
+            }
+
+            if (callEdges.TryGetValue(cur, out var targets))
+            {
+                foreach (string nxt in targets)
+                    TryEnqueueOpening(nxt);
+            }
+
+            if (dynamicCallPrefixes != null && dynamicCallPrefixes.TryGetValue(cur, out var prefixes))
+            {
+                foreach (string p in prefixes)
+                {
+                    if (!prefixMatches.TryGetValue(p, out var matched)) continue;
+                    if (matched.Count == 0 || matched.Count > maxDynamicFanout) continue;
+                    foreach (string nxt in matched)
+                        TryEnqueueOpening(nxt);
+                }
+            }
+        }
+
+        // Phase 2: Bounded BFS (maxDepth) from main shop/command loop roots (SHOW_SHOP, USERSHOP, etc.)
+        var shopQueue = new Queue<(string Func, int ShopDepth)>();
+        foreach (string fn in funcSet)
+        {
+            if (ShopLoopSkeletonRoots.Contains(fn))
+            {
+                depths.TryAdd(fn, 0);
+                shopQueue.Enqueue((fn, 0));
+            }
+        }
+
+        while (shopQueue.Count > 0)
+        {
+            var (cur, curShopDepth) = shopQueue.Dequeue();
+            if (curShopDepth >= maxDepth) continue;
 
             if (callEdges.TryGetValue(cur, out var targets))
             {
                 foreach (string nxt in targets)
                 {
-                    if (funcSet.Contains(nxt) && depths.TryAdd(nxt, curDepth + 1))
-                        queue.Enqueue(nxt);
+                    if (funcSet.Contains(nxt) && depths.TryAdd(nxt, curShopDepth + 1))
+                        shopQueue.Enqueue((nxt, curShopDepth + 1));
                 }
             }
 
@@ -839,8 +953,8 @@ public sealed partial class AstExtractor
                     if (matched.Count == 0 || matched.Count > maxDynamicFanout) continue;
                     foreach (string nxt in matched)
                     {
-                        if (depths.TryAdd(nxt, curDepth + 1))
-                            queue.Enqueue(nxt);
+                        if (depths.TryAdd(nxt, curShopDepth + 1))
+                            shopQueue.Enqueue((nxt, curShopDepth + 1));
                     }
                 }
             }

@@ -64,7 +64,10 @@ internal static class CsvExtractor
                         !EraTextUtils.JapaneseCharRegex().IsMatch(val))
                         continue;
 
-                    AddCsvItem(outItems, val, csvTier, rel, i + 1, charaSpan.Start, charaSpan.End, $"CHARA:{charaNo}:{charaTarget.Value.fieldName}");
+                    TranslationTier charaFieldTier = charaTarget.Value.fieldName is "NAME" or "CALLNAME" or "NICKNAME"
+                        ? TranslationTier.L1_CoreSkeleton
+                        : csvTier;
+                    AddCsvItem(outItems, val, charaFieldTier, rel, i + 1, charaSpan.Start, charaSpan.End, $"CHARA:{charaNo}:{charaTarget.Value.fieldName}");
                 }
                 else if (isGameBase)
                 {
