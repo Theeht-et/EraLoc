@@ -110,7 +110,12 @@ public sealed record CommitReport(
 
 public sealed record CommitRejection(
     string Hash,
-    string Reason
+    string Reason,
+    string? RelFile = null,
+    string? FuncName = null,
+    int LineNo = 0,
+    string? CommandKind = null,
+    string? Hint = null
 );
 
 public sealed record TierStats(

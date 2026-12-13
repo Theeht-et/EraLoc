@@ -18,7 +18,8 @@ public sealed record LintIssue(
     int LineNo = 0,
     string? CommandKind = null,
     int OriginalWidth = 0,
-    int TranslationWidth = 0);
+    int TranslationWidth = 0,
+    string? Hint = null);
 
 public sealed record LintReport(
     int CheckedOccurrences,
@@ -88,6 +89,71 @@ public static class TranslationLinter
     }
 
     /// <summary>
+    /// 统一提交门禁（供 SqliteStore.CommitTranslations 与 PrunedIrProtocol.CommitIr 共用）：
+    /// 校验空译文、FORM/PRINTBUTTON 占位符签名一致性以及格式/HTML 结构完整性。
+    /// </summary>
+    public static IReadOnlyList<LintIssue> ValidateCommit(
+        string original,
+        string translation,
+        string? commandKind = null,
+        string? expectedPlaceholderSig = null,
+        string? textHash = null,
+        string? relFile = null,
+        string? funcName = null,
+        int lineNo = 0)
+    {
+        var issues = new List<LintIssue>();
+        if (string.IsNullOrWhiteSpace(translation))
+        {
+            issues.Add(new LintIssue(
+                LintSeverity.Error,
+                "EMPTY_TRANSLATION",
+                "Translation cannot be empty.",
+                textHash, relFile, funcName, lineNo, commandKind,
+                Hint: GetHint("EMPTY_TRANSLATION")));
+            return issues;
+        }
+
+        bool checkFormPlaceholders = IsFormLikeCommand(commandKind)
+            || string.Equals(commandKind, "PRINTBUTTON", StringComparison.OrdinalIgnoreCase)
+            || (EraFormParser.Parse(original).HasDynamicSegments && original.Contains("\\@", StringComparison.Ordinal));
+
+        if (checkFormPlaceholders)
+        {
+            string expectedSig = expectedPlaceholderSig ?? EraTextUtils.ExtractPlaceholderSignature(original);
+            string actualSig = EraTextUtils.ExtractPlaceholderSignature(translation);
+            if (!string.Equals(expectedSig, actualSig, StringComparison.Ordinal))
+            {
+                issues.Add(new LintIssue(
+                    LintSeverity.Error,
+                    "PLACEHOLDER_MISMATCH",
+                    $"Placeholder mismatch: expected [{expectedSig}], got [{actualSig}].",
+                    textHash, relFile, funcName, lineNo, commandKind,
+                    Hint: GetHint("PLACEHOLDER_MISMATCH")));
+            }
+        }
+
+        issues.AddRange(ValidateFormat(original, translation, commandKind, textHash, relFile, funcName, lineNo));
+        return issues;
+    }
+
+    public static string? GetHint(string code) => code switch
+    {
+        "EMPTY_TRANSLATION" => "Provide a non-empty translation, or mark the entry as Ignored if untranslatable.",
+        "PLACEHOLDER_MISMATCH" => "Preserve all %...%, {...}, and \\@...\\@ condition placeholders verbatim.",
+        "RAW_NEWLINE" => "Remove raw line breaks; keep single-line ERB/CSV entries on one line.",
+        "UNCLOSED_TERNARY" => "Ensure every \\@ ... ? ... # ... \\@ ternary block is properly paired and closed.",
+        "UNCLOSED_PERCENT" => "Ensure every %...% variable/expression delimiter is closed (use \\% for a literal %).",
+        "UNBALANCED_BRACE" => "Ensure every {...} expression delimiter is balanced.",
+        "HTML_UNBALANCED_TAG" => "Close every opened HTML tag (except <br>, <img>, <shape>) with a matching closing tag.",
+        "HTML_STRUCTURE_MISMATCH" => "Keep HTML tag structure and locked attributes (value/src/color/xpos/ypos) identical to the original.",
+        "PRINTC_OVERFLOW" => "Shorten the translation so it fits within the fixed-column PRINTC display width.",
+        "BUTTON_EXPANSION" => "Keep button/CSV labels concise to avoid breaking UI layout.",
+        "PROSE_ANOMALY" => "Check for duplicated or hallucinated text that abnormally inflates display width.",
+        _ => null
+    };
+
+    /// <summary>
     /// 格式完整性校验（用于 Commit 严格拦截与静态 Lint）：
     /// 基于 EraFormParser 检查非法换行、未闭合的 \@、% 和 { }。
     /// </summary>
@@ -112,7 +178,7 @@ public static class TranslationLinter
                 LintSeverity.Error,
                 "RAW_NEWLINE",
                 "Translation contains raw newline characters in a single-line ERB/CSV entry.",
-                textHash, relFile, funcName, lineNo, commandKind));
+                textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("RAW_NEWLINE")));
         }
 
         var origParsed = EraFormParser.Parse(original);
@@ -127,7 +193,7 @@ public static class TranslationLinter
                 LintSeverity.Error,
                 "UNCLOSED_TERNARY",
                 $"Ternary marker '\\@' count mismatch or unclosed (expected {origTernaryCount} blocks, got {transTernaryCount}, unclosed={transParsed.HasUnclosedTernary}).",
-                textHash, relFile, funcName, lineNo, commandKind));
+                textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNCLOSED_TERNARY")));
         }
 
         // 3. 仅在 FORM 类指令（或未指定指令类型但原文含配对占位符）时校验 % 和 { } 配对；
@@ -143,7 +209,7 @@ public static class TranslationLinter
                     LintSeverity.Error,
                     "UNCLOSED_PERCENT",
                     "Unclosed '%' expression delimiter in FORM string.",
-                    textHash, relFile, funcName, lineNo, commandKind));
+                    textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNCLOSED_PERCENT")));
             }
 
             if (transParsed.HasUnbalancedBrace)
@@ -152,7 +218,7 @@ public static class TranslationLinter
                     LintSeverity.Error,
                     "UNBALANCED_BRACE",
                     "Unbalanced '{' / '}' expression delimiters in FORM string.",
-                    textHash, relFile, funcName, lineNo, commandKind));
+                    textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNBALANCED_BRACE")));
             }
         }
 
@@ -168,7 +234,7 @@ public static class TranslationLinter
                     LintSeverity.Error,
                     "HTML_UNBALANCED_TAG",
                     $"HTML_PRINT contains unclosed or unmatched tags (unclosed={trHtml.HasUnclosedTag}, unmatchedClose={trHtml.HasUnmatchedCloseTag}).",
-                    textHash, relFile, funcName, lineNo, commandKind));
+                    textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("HTML_UNBALANCED_TAG")));
             }
 
             var origSig = EraHtmlParser.ExtractStructureSignature(original);
@@ -179,7 +245,7 @@ public static class TranslationLinter
                     LintSeverity.Error,
                     "HTML_STRUCTURE_MISMATCH",
                     $"HTML_PRINT structure mismatch: expected [{string.Join(" ", origSig)}], got [{string.Join(" ", trSig)}].",
-                    textHash, relFile, funcName, lineNo, commandKind));
+                    textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("HTML_STRUCTURE_MISMATCH")));
             }
         }
 
@@ -216,7 +282,7 @@ public static class TranslationLinter
                     LintSeverity.Warning,
                     "PRINTC_OVERFLOW",
                     $"Fixed-column '{commandKind}' static display width {transW} exceeds limit {maxPrintCWidth} (original={origW}).",
-                    textHash, relFile, funcName, lineNo, commandKind, origW, transW));
+                    textHash, relFile, funcName, lineNo, commandKind, origW, transW, Hint: GetHint("PRINTC_OVERFLOW")));
             }
         }
         else if (string.Equals(commandKind, "PRINTBUTTON", StringComparison.OrdinalIgnoreCase)
@@ -228,7 +294,7 @@ public static class TranslationLinter
                     LintSeverity.Warning,
                     "BUTTON_EXPANSION",
                     $"'{commandKind}' label display width expanded excessively ({origW} -> {transW}).",
-                    textHash, relFile, funcName, lineNo, commandKind, origW, transW));
+                    textHash, relFile, funcName, lineNo, commandKind, origW, transW, Hint: GetHint("BUTTON_EXPANSION")));
             }
         }
         else
@@ -240,7 +306,7 @@ public static class TranslationLinter
                     LintSeverity.Warning,
                     "PROSE_ANOMALY",
                     $"Translation display width ({transW}) is abnormally larger than original ({origW}).",
-                    textHash, relFile, funcName, lineNo, commandKind, origW, transW));
+                    textHash, relFile, funcName, lineNo, commandKind, origW, transW, Hint: GetHint("PROSE_ANOMALY")));
             }
         }
 

@@ -12,7 +12,9 @@ namespace EraTrans.Host.Translation;
 public sealed record PrunedIrEntryMeta(
     string Hash,
     string Original,
-    string CommandKind
+    string CommandKind,
+    string? RelFile = null,
+    string? FuncName = null
 );
 
 public sealed record PrunedIrPayload(
@@ -34,7 +36,11 @@ public sealed record IrLinterIssue(
     string Hash,
     string Original,
     string Translation,
-    string Reason
+    string Reason,
+    string? RelFile = null,
+    string? FuncName = null,
+    string? CommandKind = null,
+    string? Hint = null
 );
 
 public sealed partial class PrunedIrProtocol
@@ -160,7 +166,7 @@ public sealed partial class PrunedIrProtocol
                 string sid = nextId.ToString();
                 nextId++;
                 seenInChunk[item.Hash] = sid;
-                idMap[sid] = new PrunedIrEntryMeta(item.Hash, item.Original, item.CommandKind);
+                idMap[sid] = new PrunedIrEntryMeta(item.Hash, item.Original, item.CommandKind, itemFile, itemFunc);
 
                 string tags = BuildSemanticTags(item);
                 sb.AppendLine($"{indent}[{sid}]{tags} {item.Original}");
@@ -235,7 +241,7 @@ public sealed partial class PrunedIrProtocol
                 if (alreadyTranslated.Contains(meta.Hash))
                     continue;
 
-                linterIssues.Add(new IrLinterIssue(sid, meta.Hash, meta.Original, "", $"Missing translation for id [{sid}]"));
+                linterIssues.Add(new IrLinterIssue(sid, meta.Hash, meta.Original, "", $"Missing translation for id [{sid}]", meta.RelFile, meta.FuncName, meta.CommandKind, "Provide a translation for this ID or pass allowPartial=true."));
                 continue;
             }
 
@@ -243,10 +249,26 @@ public sealed partial class PrunedIrProtocol
                 ? valEl.GetString() ?? ""
                 : valEl.ToString();
 
-            string? lintError = LintTranslation(meta.Original, translation, meta.CommandKind);
-            if (lintError is not null)
+            var firstIssue = TranslationLinter.ValidateCommit(
+                    meta.Original,
+                    translation,
+                    meta.CommandKind,
+                    textHash: meta.Hash,
+                    relFile: meta.RelFile,
+                    funcName: meta.FuncName)
+                .FirstOrDefault(i => i.Severity == LintSeverity.Error);
+            if (firstIssue is not null)
             {
-                linterIssues.Add(new IrLinterIssue(sid, meta.Hash, meta.Original, translation, lintError));
+                linterIssues.Add(new IrLinterIssue(
+                    sid,
+                    meta.Hash,
+                    meta.Original,
+                    translation,
+                    $"{firstIssue.Code}: {firstIssue.Message}",
+                    firstIssue.RelFile,
+                    firstIssue.FuncName,
+                    firstIssue.CommandKind,
+                    firstIssue.Hint));
                 continue;
             }
 
@@ -271,52 +293,9 @@ public sealed partial class PrunedIrProtocol
 
     public static string? LintTranslation(string original, string translation, string commandKind)
     {
-        if (string.IsNullOrWhiteSpace(translation))
-            return "Empty translation.";
-
-        // 1. Placeholder signature invariance (%...%, {...}, normalized \@cond?nested#nested\@)
-        //    仅对 FORM 类指令（或原文含成对三元块的指令）做占位符签名校验，避免 PRINTL 50%...100% 误判
-        bool checkFormPlaceholders = TranslationLinter.IsFormLikeCommand(commandKind)
-            || commandKind.Equals("PRINTBUTTON", StringComparison.OrdinalIgnoreCase)
-            || EraFormParser.Parse(original).HasDynamicSegments && original.Contains("\\@", StringComparison.Ordinal);
-
-        if (checkFormPlaceholders)
-        {
-            string origSig = EraTextUtils.ExtractPlaceholderSignature(original);
-            string trSig = EraTextUtils.ExtractPlaceholderSignature(translation);
-            if (!string.Equals(origSig, trSig, StringComparison.Ordinal))
-            {
-                return $"Placeholder mismatch: expected [{origSig}], got [{trSig}]";
-            }
-        }
-
-        // 2. Balanced \@...\@ ternary check
-        int origAt = Regex.Matches(original, @"\\@").Count;
-        int trAt = Regex.Matches(translation, @"\\@").Count;
-        if (origAt != trAt || (trAt % 2 != 0))
-        {
-            return $"Unbalanced ternary delimiter \\@: expected {origAt}, got {trAt}";
-        }
-
-        // 3. HTML_PRINT tag balance & locked attribute invariance (via EraHtmlParser)
-        if (commandKind.StartsWith("HTML_PRINT", StringComparison.OrdinalIgnoreCase))
-        {
-            var origHtml = EraHtmlParser.Parse(original);
-            var trHtml = EraHtmlParser.Parse(translation);
-            if (!origHtml.HasStructureError && trHtml.HasStructureError)
-            {
-                return $"HTML_PRINT unbalanced tag (unclosed={trHtml.HasUnclosedTag}, unmatchedClose={trHtml.HasUnmatchedCloseTag})";
-            }
-
-            var origTags = EraHtmlParser.ExtractStructureSignature(original);
-            var trTags = EraHtmlParser.ExtractStructureSignature(translation);
-            if (!origTags.SequenceEqual(trTags, StringComparer.OrdinalIgnoreCase))
-            {
-                return $"HTML_PRINT structure mismatch: expected [{string.Join(" ", origTags)}], got [{string.Join(" ", trTags)}]";
-            }
-        }
-
-        return null;
+        var firstError = TranslationLinter.ValidateCommit(original, translation, commandKind)
+            .FirstOrDefault(i => i.Severity == LintSeverity.Error);
+        return firstError is null ? null : $"{firstError.Code}: {firstError.Message}";
     }
 
     private static string BuildSemanticTags(AgentWorkItem item)
