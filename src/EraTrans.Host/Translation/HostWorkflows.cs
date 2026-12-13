@@ -28,6 +28,14 @@ public sealed record VerifyWorkflowResult(
     [property: JsonPropertyName("newDiagnostics")] IReadOnlyList<EmueraDiagnosticItem>? NewDiagnostics
 );
 
+public sealed record SetCallRulesWorkflowResult(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("dbPath")] string DbPath,
+    [property: JsonPropertyName("rules")] IReadOnlyList<CallRule> Rules,
+    [property: JsonPropertyName("reextracted")] bool Reextracted,
+    [property: JsonPropertyName("initResult")] InitWorkflowResult? InitResult
+);
+
 public sealed record RunBatchWorkflowResult(
     [property: JsonPropertyName("ok")] bool Ok,
     [property: JsonPropertyName("smokeMode")] bool SmokeMode,
@@ -59,8 +67,9 @@ public static class HostWorkflows
 
     public static InitWorkflowResult Init(string gameDir, string dbPath, bool includeStats = true)
     {
-        var bundle = new AstExtractor().ExtractFromGame(gameDir);
         using var store = new SqliteStore(dbPath);
+        var callRules = store.GetCallRules();
+        var bundle = new AstExtractor().ExtractFromGame(gameDir, callRules);
         var diff = store.SaveExtractionWithDiff(bundle);
         var stats = includeStats ? store.GetStats() : null;
 
@@ -73,6 +82,32 @@ public static class HostWorkflows
             Diff: diff,
             Stats: stats
         );
+    }
+
+    public static SetCallRulesWorkflowResult SetCallRules(
+        string dbPath,
+        IReadOnlyList<CallRule> rules,
+        bool merge = true,
+        string? gameDir = null)
+    {
+        IReadOnlyList<CallRule> activeRules;
+        using (var store = new SqliteStore(dbPath))
+        {
+            activeRules = store.SetCallRules(rules, merge);
+        }
+
+        InitWorkflowResult? initResult = null;
+        if (!string.IsNullOrWhiteSpace(gameDir))
+        {
+            initResult = Init(gameDir, dbPath, includeStats: true);
+        }
+
+        return new SetCallRulesWorkflowResult(
+            Ok: true,
+            DbPath: dbPath,
+            Rules: activeRules,
+            Reextracted: initResult != null,
+            InitResult: initResult);
     }
 
     public static VerifyWorkflowResult Verify(string gameDir, string? baselineDir = null)
