@@ -28,10 +28,10 @@ public static class Program
         {
             return cmd switch
             {
-                "init" => RunInit(GetArg("--game"), GetArg("--db") ?? "eratrans.db"),
-                "stats" => RunStats(GetArg("--db") ?? "eratrans.db"),
+                "init" => RunInit(GetArg("--game"), GetArg("--db") ?? "eraloc.db"),
+                "stats" => RunStats(GetArg("--db") ?? "eraloc.db"),
                 "next-ir" => RunNextIr(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--tier"),
                     int.TryParse(GetArg("--max-chars"), out int mc2) ? mc2 : AgentTranslationDefaults.DefaultMaxChunkChars,
                     int.TryParse(GetArg("--max-entries"), out int me2) ? me2 : AgentTranslationDefaults.DefaultMaxChunkEntries,
@@ -39,26 +39,26 @@ public static class Program
                     GetArg("--file-prefix"),
                     int.TryParse(GetArg("--lease-seconds"), out int ls) ? ls : 600),
                 "commit-ir" => RunCommitIr(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--batch") ?? throw new InvalidOperationException("Missing --batch <batchId>"),
                     GetArg("--in") ?? GetArg("--translations"),
                     args.Contains("--allow-partial", StringComparer.OrdinalIgnoreCase)),
                 "release-batch" => RunReleaseBatch(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--batch") ?? throw new InvalidOperationException("Missing --batch <batchId>")),
                 "list-batches" => RunListBatches(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--status") ?? "leased",
                     int.TryParse(GetArg("--limit"), out int lblim) ? lblim : 50),
                 "progress-by-file" => RunProgressByFile(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--tier"),
                     GetArg("--file-prefix"),
                     int.TryParse(GetArg("--group-depth"), out int gd) ? gd : 0,
                     args.Contains("--only-pending"),
                     int.TryParse(GetArg("--limit"), out int pflim) ? pflim : 200),
                 "inspect-context" => RunInspectContext(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--file"),
                     GetArg("--func"),
                     int.TryParse(GetArg("--line"), out int al) ? al : null,
@@ -66,17 +66,17 @@ public static class Program
                     int.TryParse(GetArg("--limit"), out int iclim) ? iclim : 80,
                     int.TryParse(GetArg("--offset"), out int icoff) ? icoff : 0),
                 "translate" => RunTranslate(
-                    dbPath: GetArg("--db") ?? "eratrans.db",
+                    dbPath: GetArg("--db") ?? "eraloc.db",
                     tierArg: GetArg("--tier"),
                     apiBase: GetArg("--api-base")
-                        ?? Environment.GetEnvironmentVariable("ERATRANS_API_BASE")
+                        ?? Environment.GetEnvironmentVariable("ERALOC_API_BASE")
                         ?? Environment.GetEnvironmentVariable("OPENAI_API_BASE")
                         ?? "https://api.openai.com/v1",
                     apiKey: GetArg("--api-key")
-                        ?? Environment.GetEnvironmentVariable("ERATRANS_API_KEY")
+                        ?? Environment.GetEnvironmentVariable("ERALOC_API_KEY")
                         ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY"),
                     model: GetArg("--model")
-                        ?? Environment.GetEnvironmentVariable("ERATRANS_MODEL")
+                        ?? Environment.GetEnvironmentVariable("ERALOC_MODEL")
                         ?? Environment.GetEnvironmentVariable("OPENAI_MODEL")
                         ?? "gpt-4o-mini",
                     maxChars: int.TryParse(GetArg("--max-chars"), out int tmc) ? tmc : AgentTranslationDefaults.DefaultMaxChunkChars,
@@ -85,15 +85,15 @@ public static class Program
                     concurrency: int.TryParse(GetArg("--concurrency"), out int tcon) ? tcon : 1,
                     csvFirst: !args.Contains("--no-csv-first"),
                     dryRun: args.Contains("--dry-run")),
-                "export" => RunExport(GetArg("--db") ?? "eratrans.db", GetArg("--out") ?? "overlay.json"),
+                "export" => RunExport(GetArg("--db") ?? "eraloc.db", GetArg("--out") ?? "overlay.json"),
                 "apply" => RunApply(
                     GetArg("--game"),
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--out"),
                     preserveCsvIdentifiers: !args.Contains("--raw-csv"),
                     verify: args.Contains("--verify")),
                 "query" => RunQuery(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--file"),
                     GetArg("--func"),
                     GetArg("--stage"),
@@ -102,27 +102,27 @@ public static class Program
                     int.TryParse(GetArg("--limit"), out int qlim) ? qlim : 50,
                     int.TryParse(GetArg("--offset"), out int qoff) ? qoff : 0),
                 "update-text" => RunUpdateText(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--hash"),
                     GetArg("--translation"),
                     GetArg("--stage"),
                     strict: !args.Contains("--no-strict")),
                 "reset-texts" => RunResetTexts(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--hash"),
                     GetArg("--file"),
                     GetArg("--func"),
                     GetArg("--from-stage"),
                     includeVerified: args.Contains("--include-verified")),
                 "verify" => RunVerify(GetArg("--game"), GetArg("--baseline")),
-                "lint" => RunLint(GetArg("--db") ?? "eratrans.db", int.TryParse(GetArg("--max-printc-width"), out int lpw) ? lpw : TranslationLinter.DefaultMaxPrintCWidth, int.TryParse(GetArg("--limit"), out int llim) ? llim : 200),
+                "lint" => RunLint(GetArg("--db") ?? "eraloc.db", int.TryParse(GetArg("--max-printc-width"), out int lpw) ? lpw : TranslationLinter.DefaultMaxPrintCWidth, int.TryParse(GetArg("--limit"), out int llim) ? llim : 200),
                 "glossary-list" => RunGlossaryList(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--table"),
                     args.Contains("--translated-only"),
                     int.TryParse(GetArg("--limit"), out int lim) ? lim : 200),
                 "glossary-set" => RunGlossarySet(
-                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--db") ?? "eraloc.db",
                     GetArg("--table"),
                     GetArg("--original"),
                     GetArg("--translation"),
@@ -133,7 +133,7 @@ public static class Program
                     int.TryParse(GetArg("--max-width"), out int mw) ? mw : 0,
                     args.Contains("--smoke"),
                     GetArg("--overlay")),
-                "mcp" => RunMcp(GetArg("--db") ?? "eratrans.db"),
+                "mcp" => RunMcp(GetArg("--db") ?? "eraloc.db"),
                 _ => Fail($"Unknown command: {cmd}")
             };
         }
@@ -224,7 +224,7 @@ public static class Program
 
         if (!dryRun && string.IsNullOrWhiteSpace(apiKey) && apiBase.Contains("openai.com", StringComparison.OrdinalIgnoreCase))
         {
-            return Fail("Missing API key. Pass --api-key <key> or set ERATRANS_API_KEY / OPENAI_API_KEY (or use --dry-run).");
+            return Fail("Missing API key. Pass --api-key <key> or set ERALOC_API_KEY / OPENAI_API_KEY (or use --dry-run).");
         }
 
         using var store = new SqliteStore(dbPath);
