@@ -221,10 +221,11 @@ public sealed partial class AstExtractor
             var callEdges = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             var dynamicCallPrefixes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
 
-            var (safeCallMap, unsafeCallMap, formalParamNames) = SafeCallAnalyzer.Analyze(
-                allLabels, GetRawLine, StandardPrintCodes, HtmlPrintCodes, PrintButtonCodes);
-            var safeReturnFuncs = SafeReturnAnalyzer.AnalyzeSafeDisplayReturnFunctions(
-                allLabels, GetRawLine, StandardPrintCodes, HtmlPrintCodes, PrintButtonCodes, DataSubLineCodes);
+            var df = AstDataflowAnalyzer.Analyze(
+                allLabels, GetRawLine, StandardPrintCodes, PrintButtonCodes, HtmlPrintCodes, DataSubLineCodes);
+            var safeCallMap = df.SafeCallMap;
+            var unsafeCallMap = df.UnsafeCallMap;
+            var formalParamNames = df.FormalParamNames;
             int safeCallArgCount = 0;
             int blockedCallArgCount = 0;
             int safeReturnTextCount = 0;
@@ -287,20 +288,8 @@ public sealed partial class AstExtractor
                 int totalLines = funcMeta[fn].LineCount;
                 bool splitLarge = totalLines > 300;
 
-                Dictionary<int, List<ReturnTextSpan>>? safeReturnByLine = null;
-                if (safeReturnFuncs.Contains(fn))
-                {
-                    safeReturnByLine = new Dictionary<int, List<ReturnTextSpan>>();
-                    foreach (var (ln, sp) in SafeReturnAnalyzer.ExtractSafeFunctionReturns(label, GetRawLine))
-                    {
-                        if (!safeReturnByLine.TryGetValue(ln, out var list))
-                        {
-                            list = [];
-                            safeReturnByLine[ln] = list;
-                        }
-                        list.Add(sp);
-                    }
-                }
+                df.SafeReturnSpans.TryGetValue(fn, out var safeReturnByLine);
+                df.SafeAssignSpans.TryGetValue(fn, out var safeAssignByLine);
 
                 var branchStack = new Stack<string>();
                 string? currentBlock = null;
@@ -376,40 +365,44 @@ public sealed partial class AstExtractor
                     else if (PrintButtonCodes.Contains(code))
                     {
                         string rawLine = GetRawLine(instr.Position);
-                        var (payload, spanStart, spanEnd) = ExtractPrintButtonPayload(instr, rawLine);
-                        AddErbItemIfTranslatable(
-                            outItems,
-                            payload,
-                            ftier,
-                            rel,
-                            fn,
-                            instr.Position.Value.LineNo,
-                            spanStart,
-                            spanEnd,
-                            code.ToString().ToUpperInvariant(),
-                            branchPath,
-                            splitLarge ? currentBlock : null,
-                                        logicKeyStrings,
-                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                        foreach (var sp in ExtractPrintButtonSpans(instr, rawLine))
+                        {
+                            AddErbItemIfTranslatable(
+                                outItems,
+                                sp.Payload,
+                                ftier,
+                                rel,
+                                fn,
+                                instr.Position.Value.LineNo,
+                                sp.SpanStart,
+                                sp.SpanEnd,
+                                sp.CommandKind,
+                                branchPath,
+                                splitLarge ? currentBlock : null,
+                                logicKeyStrings,
+                                locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                        }
                     }
                     else if (HtmlPrintCodes.Contains(code))
                     {
                         string rawLine = GetRawLine(instr.Position);
-                        var (payload, spanStart, spanEnd) = ExtractHtmlPrintPayload(instr, rawLine);
-                        AddErbItemIfTranslatable(
-                            outItems,
-                            payload,
-                            ftier,
-                            rel,
-                            fn,
-                            instr.Position.Value.LineNo,
-                            spanStart,
-                            spanEnd,
-                            code.ToString().ToUpperInvariant(),
-                            branchPath,
-                            splitLarge ? currentBlock : null,
-                                        logicKeyStrings,
-                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                        foreach (var sp in ExtractHtmlPrintSpans(instr, rawLine))
+                        {
+                            AddErbItemIfTranslatable(
+                                outItems,
+                                sp.Payload,
+                                ftier,
+                                rel,
+                                fn,
+                                instr.Position.Value.LineNo,
+                                sp.SpanStart,
+                                sp.SpanEnd,
+                                sp.CommandKind,
+                                branchPath,
+                                splitLarge ? currentBlock : null,
+                                logicKeyStrings,
+                                locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                        }
                     }
                     else if (StandardPrintCodes.Contains(code))
                     {
@@ -530,6 +523,30 @@ public sealed partial class AstExtractor
                                         locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                         }
                     }
+                    else if (safeAssignByLine != null && safeAssignByLine.TryGetValue(instr.Position.Value.LineNo, out var assignSpans))
+                    {
+                        foreach (var sp in assignSpans)
+                        {
+                            if (!EraTextUtils.JapaneseCharRegex().IsMatch(sp.Payload) || IsNoiseOrAsciiArt(sp.Payload))
+                                continue;
+                            if (sp.CommandKind == "RETURNF_LOCAL")
+                                safeReturnTextCount++;
+                            AddErbItemIfTranslatable(
+                                outItems,
+                                sp.Payload,
+                                ftier,
+                                rel,
+                                fn,
+                                instr.Position.Value.LineNo,
+                                sp.SpanStart,
+                                sp.SpanEnd,
+                                sp.CommandKind,
+                                branchPath,
+                                splitLarge ? currentBlock : null,
+                                logicKeyStrings,
+                                locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                        }
+                    }
 
                     cur = cur.NextLine;
                 }
@@ -543,7 +560,7 @@ public sealed partial class AstExtractor
                     .Take(10)
                     .Select(kv => new UnresolvedCallStat(kv.Key, kv.Value))
                     .ToList(),
-                SafeReturnFuncCount: safeReturnFuncs.Count,
+                SafeReturnFuncCount: df.SafeReturnFuncCount,
                 SafeReturnTextCount: safeReturnTextCount,
                 LogicKeyLockedCount: logicKeyLockedCount,
                 LogicKeyLockedSamples: logicKeyLockedSamples.Take(10).ToList());
@@ -602,22 +619,40 @@ public sealed partial class AstExtractor
     private static (string Payload, int SpanStart, int SpanEnd) ExtractPayloadAfterKeyword(string rawLine, string keyword) =>
         EraLineSpanScanner.ExtractPayloadAfterKeyword(rawLine, keyword);
 
-    private static (string Payload, int SpanStart, int SpanEnd) ExtractPrintButtonPayload(InstructionLine instr, string rawLine)
+    private static List<AstSpanItem> ExtractPrintButtonSpans(InstructionLine instr, string rawLine)
     {
+        string cmd = instr.FunctionCode.ToString().ToUpperInvariant();
         var arg = EraLineSpanScanner.ExtractFirstArgument(rawLine, instr.FunctionCode.ToString());
         if (arg is { IsQuoted: true })
-            return (arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End);
+            return [new AstSpanItem(arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End, cmd)];
 
-        return (string.Empty, 0, 0);
+        if (instr.Argument is SpButtonArgument btnArg && btnArg.PrintStrTerm != null)
+        {
+            int kwEnd = EraLineSpanScanner.FindStatementKeywordEnd(rawLine, instr.FunctionCode.ToString());
+            return AstDataflowAnalyzer.ExtractExpressionLiteralSpans(btnArg.PrintStrTerm, rawLine, cmd, kwEnd, stopAtTopLevelComma: true);
+        }
+        return [];
     }
 
-    private static (string Payload, int SpanStart, int SpanEnd) ExtractHtmlPrintPayload(InstructionLine instr, string rawLine)
+    private static List<AstSpanItem> ExtractHtmlPrintSpans(InstructionLine instr, string rawLine)
     {
+        string cmd = instr.FunctionCode.ToString().ToUpperInvariant();
         var arg = EraLineSpanScanner.ExtractFirstArgument(rawLine, instr.FunctionCode.ToString());
         if (arg is { IsQuoted: true })
-            return (arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End);
+            return [new AstSpanItem(arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End, cmd)];
 
-        return (string.Empty, 0, 0);
+        AExpression? expr = instr.Argument switch
+        {
+            HTML_PRINTArgument hp => hp.Term,
+            SpHtmlPrint shp => shp.Str,
+            _ => null
+        };
+        if (expr != null)
+        {
+            int kwEnd = EraLineSpanScanner.FindStatementKeywordEnd(rawLine, instr.FunctionCode.ToString());
+            return AstDataflowAnalyzer.ExtractExpressionLiteralSpans(expr, rawLine, cmd, kwEnd, stopAtTopLevelComma: true);
+        }
+        return [];
     }
 
     private static bool UpdateAstBranchStack(

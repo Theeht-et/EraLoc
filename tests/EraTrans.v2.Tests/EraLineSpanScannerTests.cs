@@ -261,7 +261,7 @@ public sealed class EraLineSpanScannerTests
     }
 
     [Fact]
-    public void AstExtractor_Skips_Concatenated_NonLiteral_PrintButton_And_HtmlPrint()
+    public void AstExtractor_Extracts_Concatenated_PrintButton_And_HtmlPrint_Literals()
     {
         string root = Path.Combine(Path.GetTempPath(), $"eraloc_concat_{Guid.NewGuid():N}");
         string erbDir = Path.Combine(root, "ERB");
@@ -281,9 +281,10 @@ public sealed class EraLineSpanScannerTests
                 """);
 
             var bundle = new AstExtractor().ExtractFromGame(root);
-            var btn = Assert.Single(bundle.Items, i => i.CommandKind == "PRINTBUTTON");
-            Assert.Equal("単独", btn.Original);
-            Assert.DoesNotContain(bundle.Items, i => i.CommandKind == "HTML_PRINT");
+            var btns = bundle.Items.Where(i => i.CommandKind == "PRINTBUTTON").Select(i => i.Original).ToList();
+            Assert.Equal(new[] { "開始", "する", "単独" }, btns);
+            var html = Assert.Single(bundle.Items, i => i.CommandKind == "HTML_PRINT");
+            Assert.Equal("本文", html.Original);
         }
         finally
         {
