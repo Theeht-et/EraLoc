@@ -51,6 +51,21 @@ public static class Program
                     GetArg("--db") ?? "eratrans.db",
                     GetArg("--status") ?? "leased",
                     int.TryParse(GetArg("--limit"), out int lblim) ? lblim : 50),
+                "progress-by-file" => RunProgressByFile(
+                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--tier"),
+                    GetArg("--file-prefix"),
+                    int.TryParse(GetArg("--group-depth"), out int gd) ? gd : 0,
+                    args.Contains("--only-pending"),
+                    int.TryParse(GetArg("--limit"), out int pflim) ? pflim : 200),
+                "inspect-context" => RunInspectContext(
+                    GetArg("--db") ?? "eratrans.db",
+                    GetArg("--file"),
+                    GetArg("--func"),
+                    int.TryParse(GetArg("--line"), out int al) ? al : null,
+                    int.TryParse(GetArg("--window"), out int win) ? win : 20,
+                    int.TryParse(GetArg("--limit"), out int iclim) ? iclim : 80,
+                    int.TryParse(GetArg("--offset"), out int icoff) ? icoff : 0),
                 "translate" => RunTranslate(
                     dbPath: GetArg("--db") ?? "eratrans.db",
                     tierArg: GetArg("--tier"),
@@ -116,7 +131,8 @@ public static class Program
                 "run-batch" => RunBatchCli(
                     GetArg("--game"),
                     GetArg("--cases"),
-                    int.TryParse(GetArg("--max-width"), out int mw) ? mw : 0),
+                    int.TryParse(GetArg("--max-width"), out int mw) ? mw : 0,
+                    args.Contains("--smoke")),
                 "mcp" => RunMcp(GetArg("--db") ?? "eratrans.db"),
                 _ => Fail($"Unknown command: {cmd}")
             };
@@ -287,6 +303,36 @@ public static class Program
         return 0;
     }
 
+    private static int RunProgressByFile(
+        string dbPath,
+        string? tierArg,
+        string? filePrefix,
+        int groupDepth,
+        bool onlyPending,
+        int limit)
+    {
+        TranslationTier? tier = ParseOptionalTranslationTier(tierArg, "--tier");
+        using var store = new SqliteStore(dbPath);
+        var files = store.GetProgressByFile(tier, filePrefix, groupDepth, onlyPending, limit);
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, count = files.Count, files }, AgentTranslationDefaults.JsonOpts));
+        return 0;
+    }
+
+    private static int RunInspectContext(
+        string dbPath,
+        string? relFile,
+        string? funcName,
+        int? aroundLine,
+        int window,
+        int limit,
+        int offset)
+    {
+        using var store = new SqliteStore(dbPath);
+        var items = store.InspectContext(relFile, funcName, aroundLine, window, limit, offset);
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, count = items.Count, items }, AgentTranslationDefaults.JsonOpts));
+        return 0;
+    }
+
     private static int RunQuery(
         string dbPath,
         string? relFile,
@@ -424,26 +470,31 @@ public static class Program
         return 0;
     }
 
-    private static int RunBatchCli(string? gameDir, string? casesPath, int maxWidthChars)
+    private static int RunBatchCli(string? gameDir, string? casesPath, int maxWidthChars, bool smoke)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
-        List<BatchTestCase> cases;
-        if (!string.IsNullOrWhiteSpace(casesPath))
+        List<BatchTestCase> cases = [];
+        if (!smoke && !string.IsNullOrWhiteSpace(casesPath))
         {
             cases = JsonSerializer.Deserialize<List<BatchTestCase>>(File.ReadAllText(casesPath), AgentTranslationDefaults.JsonOpts) ?? [];
         }
-        else
+        else if (!smoke && Console.IsInputRedirected)
         {
             string stdin = Console.In.ReadToEnd();
-            if (string.IsNullOrWhiteSpace(stdin))
-                return Fail("Missing --cases <file> or stdin JSON");
-            cases = JsonSerializer.Deserialize<List<BatchTestCase>>(stdin, AgentTranslationDefaults.JsonOpts) ?? [];
+            if (!string.IsNullOrWhiteSpace(stdin))
+                cases = JsonSerializer.Deserialize<List<BatchTestCase>>(stdin, AgentTranslationDefaults.JsonOpts) ?? [];
+        }
+
+        bool isSmoke = smoke || cases.Count == 0;
+        if (isSmoke)
+        {
+            cases = [new BatchTestCase("smoke_title", "SYSTEM_TITLE", Inputs: null, UseTitleFlow: true, AutoEnsureCharacter: true)];
         }
 
         using var session = new HeadlessRuntimeSession();
         session.Initialize(gameDir);
         var report = session.RunBatch(new BatchRunRequest(cases, MaxLineWidthChars: maxWidthChars));
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.FailedCases == 0, report }, AgentTranslationDefaults.JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.FailedCases == 0, smokeMode = isSmoke, report }, AgentTranslationDefaults.JsonOpts));
         return report.FailedCases == 0 ? 0 : 2;
     }
 
@@ -471,6 +522,8 @@ public static class Program
               commit-ir --db <path> --batch <batchId> [--in <tr.json>] [--allow-partial] Commit {"id":"trans"} JSON by batchId
               release-batch --db <path> --batch <batchId>  Release an active leased batchId early
               list-batches  --db <path> [--status leased] [--limit 50]  List IR batch leases
+              progress-by-file --db <path> [--tier L1_...] [--file-prefix P] [--group-depth N] [--only-pending]  Progress by file/dir
+              inspect-context  --db <path> [--file F] [--func FN] [--line N] [--window 20]  Inspect adjacent context lines
               query     --db <path> [--file F] [--func FN] [--stage S] [--search Q] [--hash H]  Query text entries
               update-text --db <path> --hash H [--translation T] [--stage S]  Update single entry
               reset-texts --db <path> [--hash H] [--file F] [--func FN] [--from-stage S]  Reset entries to Pending
@@ -485,7 +538,7 @@ public static class Program
               lint      --db <path> [--max-printc-width 28] [--limit 200]  Run static format & width lint
               glossary-list --db <path> [--table T] [--translated-only]  List glossary terms
               glossary-set  --db <path> [--table T --original O --translation X]  Upsert glossary terms
-              run-batch   --game <dir> [--cases f.json] [--max-width N]  Run headless batch test
+              run-batch   --game <dir> [--smoke] [--cases f.json] [--max-width N]  Run headless batch/smoke test
               mcp       [--db <path>]                Run stdio MCP Server for AI Agents
             """);
     }

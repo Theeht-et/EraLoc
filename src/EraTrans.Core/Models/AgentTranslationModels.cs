@@ -268,6 +268,33 @@ public sealed record TextResetReport(
     int ReleasedBatchCount
 );
 
+public sealed record FileProgressEntry(
+    string Path,
+    int TotalUnique,
+    int Pending,
+    int Translated,
+    int Verified,
+    int Ignored,
+    int Leased,
+    int PendingChars,
+    double CompletionPercent
+);
+
+public sealed record ContextOccurrenceItem(
+    long OccurrenceId,
+    int LineNo,
+    string RelFile,
+    string FuncName,
+    string CommandKind,
+    IReadOnlyList<string> BranchPath,
+    string? CsvField,
+    string TextHash,
+    string Original,
+    string Translation,
+    TextStage Stage,
+    TranslationTier Tier
+);
+
 public static class AgentTranslationDefaults
 {
     public const int DefaultMaxChunkChars = 4000;

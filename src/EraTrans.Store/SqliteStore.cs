@@ -1442,5 +1442,208 @@ public sealed class SqliteStore : IDisposable
         return new TextResetReport(toReset.Count, skippedVerified, releasedBatches);
     }
 
+    public IReadOnlyList<FileProgressEntry> GetProgressByFile(
+        TranslationTier? tier = null,
+        string? filePrefix = null,
+        int groupDepth = 0,
+        bool onlyPending = false,
+        int limit = 200)
+    {
+        if (limit <= 0) limit = 200;
+        if (limit > 500) limit = 500;
+
+        string nowIso = DateTime.UtcNow.ToString("O");
+        using (var expCmd = _conn.CreateCommand())
+        {
+            expCmd.CommandText = "UPDATE ir_batches SET status = 'released' WHERE status = 'leased' AND leased_until < $now;";
+            expCmd.Parameters.AddWithValue("$now", nowIso);
+            expCmd.ExecuteNonQuery();
+        }
+
+        var where = new List<string> { "1=1" };
+        using var cmd = _conn.CreateCommand();
+        if (tier.HasValue)
+        {
+            where.Add("t.tier = $tier");
+            cmd.Parameters.AddWithValue("$tier", (int)tier.Value);
+        }
+        if (!string.IsNullOrWhiteSpace(filePrefix))
+        {
+            where.Add("o.rel_file LIKE $filePrefix ESCAPE '\\'");
+            string normalized = filePrefix.Replace('\\', '/')
+                .Replace("\\", "\\\\")
+                .Replace("%", "\\%")
+                .Replace("_", "\\_");
+            cmd.Parameters.AddWithValue("$filePrefix", normalized + "%");
+        }
+        cmd.Parameters.AddWithValue("$now", nowIso);
+
+        cmd.CommandText = $"""
+            SELECT DISTINCT o.rel_file, t.text_hash, t.stage, t.char_len,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM ir_batch_items bi
+                       JOIN ir_batches b ON b.batch_id = bi.batch_id
+                       WHERE bi.text_hash = t.text_hash
+                         AND b.status = 'leased'
+                         AND b.leased_until >= $now
+                   ) THEN 1 ELSE 0 END AS is_leased
+            FROM occurrences o
+            JOIN texts t ON t.text_hash = o.text_hash
+            WHERE {string.Join(" AND ", where)};
+            """;
+
+        var groups = new Dictionary<string, HashSet<(string Hash, TextStage Stage, int CharLen, bool Leased)>>(StringComparer.OrdinalIgnoreCase);
+        using (var r = cmd.ExecuteReader())
+        {
+            while (r.Read())
+            {
+                string relFile = r.GetString(0).Replace('\\', '/');
+                string key = groupDepth > 0 ? GetPathPrefixAtDepth(relFile, groupDepth) : relFile;
+                if (!groups.TryGetValue(key, out var set))
+                {
+                    set = [];
+                    groups[key] = set;
+                }
+                set.Add((
+                    r.GetString(1),
+                    (TextStage)r.GetInt32(2),
+                    r.GetInt32(3),
+                    r.GetInt32(4) != 0));
+            }
+        }
+
+        var list = new List<FileProgressEntry>(groups.Count);
+        foreach (var (path, entries) in groups)
+        {
+            int total = entries.Count;
+            int pending = 0, translated = 0, verified = 0, ignored = 0, leased = 0, pendingChars = 0;
+            foreach (var e in entries)
+            {
+                switch (e.Stage)
+                {
+                    case TextStage.Pending:
+                        pending++;
+                        pendingChars += e.CharLen;
+                        if (e.Leased) leased++;
+                        break;
+                    case TextStage.Translated:
+                        translated++;
+                        break;
+                    case TextStage.Verified:
+                        verified++;
+                        break;
+                    case TextStage.Ignored:
+                        ignored++;
+                        break;
+                }
+            }
+
+            if (onlyPending && pending == 0)
+                continue;
+
+            int done = translated + verified;
+            int translatable = pending + done;
+            double pct = translatable > 0 ? Math.Round(done * 100.0 / translatable, 2) : 100.0;
+
+            list.Add(new FileProgressEntry(
+                Path: path,
+                TotalUnique: total,
+                Pending: pending,
+                Translated: translated,
+                Verified: verified,
+                Ignored: ignored,
+                Leased: leased,
+                PendingChars: pendingChars,
+                CompletionPercent: pct));
+        }
+
+        return list
+            .OrderByDescending(e => e.Pending)
+            .ThenBy(e => e.Path, StringComparer.OrdinalIgnoreCase)
+            .Take(limit)
+            .ToList();
+    }
+
+    private static string GetPathPrefixAtDepth(string relPath, int depth)
+    {
+        var parts = relPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length <= depth)
+            return relPath;
+        return string.Join('/', parts.Take(depth));
+    }
+
+    public IReadOnlyList<ContextOccurrenceItem> InspectContext(
+        string? relFile = null,
+        string? funcName = null,
+        int? aroundLine = null,
+        int window = 20,
+        int limit = 80,
+        int offset = 0)
+    {
+        if (string.IsNullOrWhiteSpace(relFile) && string.IsNullOrWhiteSpace(funcName))
+            throw new ArgumentException("At least one of relFile or funcName is required.");
+
+        if (window <= 0) window = 20;
+        if (window > 100) window = 100;
+        if (limit <= 0) limit = 80;
+        if (limit > 200) limit = 200;
+        if (offset < 0) offset = 0;
+
+        var where = new List<string> { "1=1" };
+        using var cmd = _conn.CreateCommand();
+
+        if (!string.IsNullOrWhiteSpace(relFile))
+        {
+            where.Add("o.rel_file LIKE $relFile ESCAPE '\\'");
+            string esc = relFile.Replace('\\', '/').Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+            cmd.Parameters.AddWithValue("$relFile", $"%{esc}%");
+        }
+        if (!string.IsNullOrWhiteSpace(funcName))
+        {
+            where.Add("o.func_name = $funcName COLLATE NOCASE");
+            cmd.Parameters.AddWithValue("$funcName", funcName.Trim().TrimStart('@'));
+        }
+        if (aroundLine.HasValue)
+        {
+            where.Add("o.line_no BETWEEN $minLine AND $maxLine");
+            cmd.Parameters.AddWithValue("$minLine", Math.Max(0, aroundLine.Value - window));
+            cmd.Parameters.AddWithValue("$maxLine", aroundLine.Value + window);
+        }
+
+        cmd.Parameters.AddWithValue("$limit", limit);
+        cmd.Parameters.AddWithValue("$offset", offset);
+
+        cmd.CommandText = $"""
+            SELECT o.id, o.line_no, o.rel_file, o.func_name, o.command_kind, o.branch_path, o.csv_field,
+                   t.text_hash, t.original, t.translation, t.stage, t.tier
+            FROM occurrences o
+            JOIN texts t ON t.text_hash = o.text_hash
+            WHERE {string.Join(" AND ", where)}
+            ORDER BY o.rel_file, o.line_no, o.span_start
+            LIMIT $limit OFFSET $offset;
+            """;
+
+        var list = new List<ContextOccurrenceItem>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var branch = JsonSerializer.Deserialize<string[]>(r.GetString(5)) ?? [];
+            list.Add(new ContextOccurrenceItem(
+                OccurrenceId: r.GetInt64(0),
+                LineNo: r.GetInt32(1),
+                RelFile: r.GetString(2),
+                FuncName: r.GetString(3),
+                CommandKind: r.GetString(4),
+                BranchPath: branch,
+                CsvField: r.IsDBNull(6) ? null : r.GetString(6),
+                TextHash: r.GetString(7),
+                Original: r.GetString(8),
+                Translation: r.GetString(9),
+                Stage: (TextStage)r.GetInt32(10),
+                Tier: (TranslationTier)r.GetInt32(11)));
+        }
+        return list;
+    }
+
     public void Dispose() => _conn.Dispose();
 }
