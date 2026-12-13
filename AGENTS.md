@@ -19,6 +19,7 @@ When acting as a localization agent via the `eraloc` MCP server (configured in `
    - `eraloc_stats` (`dbPath`)
    - `eraloc_progress_by_file` (`dbPath`, optional `tier` / `groupDepth` / `onlyPending`) to plan `filePrefix` sharding
    - `eraloc_glossary_list` (`dbPath`, `onlyTranslated: true`)
+   - `eraloc_diagnostics` (`dbPath`, optional `includeL0: true`) to review persisted extraction diagnostics (`TopUnresolvedCalls`, `LogicKeyLockedCount`) and `Ignored`/`L0` entries
 
 ---
 
@@ -46,8 +47,10 @@ For each chunk:
 3. Commit via `eraloc_commit_ir` with `batchId` and `translations` (which runs the unified `TranslationLinter.ValidateCommit` gate).
 4. If any item is rejected, inspect the returned `LinterRejections` and `StoreRejectionDetails` (`Id`, `Original`, `Reason`, `RelFile`, `FuncName`, `LineNo`, `Hint`), fix the rejected IDs, and re-commit with the same `batchId` (already-accepted items are skipped automatically).
 5. If a subagent aborts mid-batch (or after `allowPartial: true`), use `eraloc_list_batches` to inspect active leases and call `eraloc_release_batch` (`batchId`) to release the lease immediately for other agents.
-6. To inspect surrounding translated/pending lines in a file or function (e.g. `Chara*.csv` or `KOJO`), use `eraloc_inspect_context` (`relFile` or `funcName`, optional `aroundLine`).
-7. To fix or re-queue committed entries, use `eraloc_query_texts`, `eraloc_update_text`, and `eraloc_reset_texts` (`Verified` entries are protected unless `includeVerified: true`).
+6. To inspect surrounding translated/pending lines in a file or function (e.g. `Chara*.csv` or `KOJO`), use `eraloc_inspect_context` (`relFile` or `funcName`, optional `aroundLine`), or read raw `.erb`/`.csv` source lines directly via `eraloc_read_source` (`gameDir`, `relFile`, `aroundLine`).
+7. When `eraloc_next_ir` finishes a tier (`payload: null`), check `nextAvailableTier` and `pendingByTier` in its response to advance directly to the next tier.
+8. To audit unextracted Japanese ERB lines (`CALL` args, `RESULTS`/`LOCALS`/`CSTR` assignments, multiline `{ ... }` blocks, concatenated `PRINTBUTTON`), call `eraloc_scan_unextracted` (`gameDir`, `dbPath`) and decide whether to patch or ignore them.
+9. To fix, rescue (`Ignored` -> `Pending`/`Translated`), or re-queue entries, use `eraloc_query_texts`, `eraloc_update_text`, and `eraloc_reset_texts` (`Verified` entries are protected unless `includeVerified: true`).
 
 ### Strict Rules (Never Violate)
 - **Preserve all placeholders verbatim**: `%...%` (e.g. `%CALLNAME:TARGET%`, `%TOSTR(LOCAL)%`), `{...}` (e.g. `{LOCAL}`, `{0}`), and `\@...\@` inline conditionals. Never translate variable names, alter delimiter counts, or invent new placeholders.
@@ -65,7 +68,7 @@ For each chunk:
 2. **Apply Write-Back & Verify**:
    - MCP: `eraloc_apply` with `{"gameDir": "<source-game>", "outDir": "<output-dir>", "dbPath": "eraloc.db", "verify": true}`
    - CLI: `dotnet run --project src/EraTrans.Host -- apply --game "<source-game>" --out "<output-dir>" --db eraloc.db --verify`
-   - `apply --verify` automatically runs baseline diffing against `<source-game>` and returns `newLevel2`, `newLevel3`, `newDiagnostics`, plus structured `SkippedItems` (with `Reason` and `Hint`) if any occurrence could not be patched.
+   - `apply --verify` automatically runs baseline diffing against `<source-game>` and returns `newLevel2`, `newLevel3`, `newDiagnostics`, `PreservedCsvOccurrences` (core identifier CSVs like `Abl`/`Talent`/`Cstr` kept in Japanese for script safety), plus structured `SkippedItems` (with `Reason` and `Hint`) if any occurrence could not be patched.
    - You can also re-run standalone baseline diff verification anytime:
      CLI: `dotnet run --project src/EraTrans.Host -- verify --game "<output-dir>" --baseline "<source-game>"`
    - Run a zero-config runtime smoke test after write-back via `eraloc_run_batch` (`{"gameDir": "<output-dir>", "smoke": true}` or omitting `cases`).
