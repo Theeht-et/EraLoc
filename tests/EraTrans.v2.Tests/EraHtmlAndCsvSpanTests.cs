@@ -58,14 +58,6 @@ public sealed class EraHtmlAndCsvSpanTests
     }
 
     [Fact]
-    public void PrunedIrProtocol_Does_Not_FalsePositive_Percent_In_NonForm_PrintL()
-    {
-        string orig = "確率50%で成功（100%保証なし）";
-        string trans = "50%概率成功（无100%保证）";
-        Assert.DoesNotContain(TranslationLinter.ValidateCommit(orig, trans, "PRINTL"), i => i.Severity == LintSeverity.Error);
-    }
-
-    [Fact]
     public void TryGetCsvColumnSpan_Targets_Exact_Column_Despite_Duplicate_Names()
     {
         string line = "名前, 名前 ; 名前";

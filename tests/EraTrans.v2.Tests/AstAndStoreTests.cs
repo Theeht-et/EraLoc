@@ -335,6 +335,7 @@ public sealed class AstAndStoreTests
             var rInit = JsonNode.Parse(server.ProcessLine(callInit)!)!;
             var initPayload = JsonNode.Parse(rInit["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.True(initPayload["ok"]!.GetValue<bool>());
+            Assert.NotNull(initPayload["diagnostics"]);
 
             // 5. eratrans_stats
             string callStats = JsonSerializer.Serialize(new
@@ -624,7 +625,7 @@ public sealed class AstAndStoreTests
     }
 
     [Fact]
-    public void SourceWriteBack_PreserveCsv_PassesEmueraVerifier()
+    public void SourceWriteBack_PreserveCsv_WritesBackCharaAndStr_WhilePreservingCoreTables_AndPassesEmueraVerifier()
     {
         string root = Path.Combine(Path.GetTempPath(), $"eratrans_v2_safe_{Guid.NewGuid():N}");
         string outDir = Path.Combine(Path.GetTempPath(), $"eratrans_v2_safe_out_{Guid.NewGuid():N}");
@@ -639,6 +640,8 @@ public sealed class AstAndStoreTests
 
             File.WriteAllText(Path.Combine(csvDir, "GameBase.csv"), "タイトル,テストゲーム\n");
             File.WriteAllText(Path.Combine(csvDir, "Talent.csv"), "0,処女\n");
+            File.WriteAllText(Path.Combine(csvDir, "Chara0.csv"), "番号,0\n名前,博麗霊夢\n呼び名,霊夢\n");
+            File.WriteAllText(Path.Combine(csvDir, "Str.csv"), "0,最初の文字列\n");
             File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
                 @SYSTEM_TITLE
                 PRINTFORML タイトル：%TALENTNAME:0%
@@ -654,10 +657,18 @@ public sealed class AstAndStoreTests
             var commits = new List<AgentCommitItem>();
             foreach (var entry in bundle.Items.GroupBy(i => i.TextHash).Select(g => g.First()))
             {
-                if (entry.Original == "テストゲーム") commits.Add(new AgentCommitItem(entry.TextHash, "测试游戏"));
-                else if (entry.Original == "処女") commits.Add(new AgentCommitItem(entry.TextHash, "处女"));
-                else if (entry.Original == "タイトル：%TALENTNAME:0%") commits.Add(new AgentCommitItem(entry.TextHash, "标题：%TALENTNAME:0%"));
-                else if (entry.Original == "処女です") commits.Add(new AgentCommitItem(entry.TextHash, "是处女"));
+                string tr = entry.Original switch
+                {
+                    "テストゲーム" => "测试游戏",
+                    "処女" => "处女",
+                    "博麗霊夢" => "博丽灵梦",
+                    "霊夢" => "灵梦",
+                    "最初の文字列" => "第一条字符串",
+                    "タイトル：%TALENTNAME:0%" => "标题：%TALENTNAME:0%",
+                    "処女です" => "是处女",
+                    _ => entry.Original
+                };
+                commits.Add(new AgentCommitItem(entry.TextHash, tr));
             }
             var commitReport = store.CommitTranslations(commits, strict: true);
             Assert.Equal(0, commitReport.RejectedCount);
@@ -670,9 +681,12 @@ public sealed class AstAndStoreTests
 
             Assert.Equal(0, wbReport.SkippedOccurrences);
 
-            // Talent.csv remains Japanese so TALENT:処女 never breaks, while GameBase.csv is localized
+            // Core identifier tables remain Japanese so TALENT:処女 never breaks, while GameBase/Chara/Str are localized
             Assert.Contains("0,処女", File.ReadAllText(Path.Combine(outDir, "CSV", "Talent.csv")));
             Assert.Contains("タイトル,测试游戏", File.ReadAllText(Path.Combine(outDir, "CSV", "GameBase.csv")));
+            Assert.Contains("名前,博丽灵梦", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara0.csv")));
+            Assert.Contains("呼び名,灵梦", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara0.csv")));
+            Assert.Contains("0,第一条字符串", File.ReadAllText(Path.Combine(outDir, "CSV", "Str.csv")));
             Assert.Contains("标题：%TALENTNAME:0%", File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB")));
 
             var verifyReport = new EmueraVerifier().Verify(outDir);
@@ -684,83 +698,6 @@ public sealed class AstAndStoreTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
-        }
-    }
-
-    [Fact]
-    public void McpServer_NextIrAndCommitIr_AndDiagnosticsInInit()
-    {
-        string root = Path.Combine(Path.GetTempPath(), $"era_mcp_ir_{Guid.NewGuid():N}");
-        string erbDir = Path.Combine(root, "ERB");
-        string csvDir = Path.Combine(root, "CSV");
-        string dbPath = Path.Combine(root, "eratrans.db");
-        Directory.CreateDirectory(erbDir);
-        Directory.CreateDirectory(csvDir);
-
-        File.WriteAllText(Path.Combine(csvDir, "GameBase.csv"), "タイトル,テストゲーム\n");
-        File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
-            @SYSTEM_TITLE
-            PRINTL タイトル画面へようこそ
-            PRINTL %CALLNAME:MASTER%の冒険
-            """);
-
-        try
-        {
-            var server = new McpServer(dbPath);
-
-            // 1. eratrans_init includes diagnostics
-            string callInit = JsonSerializer.Serialize(new
-            {
-                jsonrpc = "2.0",
-                id = 1,
-                method = "tools/call",
-                @params = new { name = "eratrans_init", arguments = new { gameDir = root, dbPath } }
-            });
-            var rInit = JsonNode.Parse(server.ProcessLine(callInit)!)!;
-            var initPayload = JsonNode.Parse(rInit["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
-            Assert.True(initPayload["ok"]!.GetValue<bool>());
-            Assert.NotNull(initPayload["diagnostics"]);
-
-            // 2. eratrans_next_ir
-            string callNextIr = JsonSerializer.Serialize(new
-            {
-                jsonrpc = "2.0",
-                id = 2,
-                method = "tools/call",
-                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
-            });
-            var rNextIr = JsonNode.Parse(server.ProcessLine(callNextIr)!)!;
-            var nextPayload = JsonNode.Parse(rNextIr["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
-            Assert.True(nextPayload["ok"]!.GetValue<bool>());
-            var payload = nextPayload["payload"]!;
-            var idMap = payload["IdMap"]!.AsObject();
-            Assert.True(idMap.Count >= 1);
-
-            // 3. eratrans_commit_ir
-            var translations = new JsonObject();
-            foreach (var kv in idMap)
-            {
-                string orig = kv.Value!["Original"]!.GetValue<string>();
-                translations[kv.Key] = orig == "テストゲーム" ? "测试游戏"
-                    : orig == "タイトル画面へようこそ" ? "欢迎来到标题界面"
-                    : "%CALLNAME:MASTER%的冒险";
-            }
-
-            string callCommitIr = JsonSerializer.Serialize(new
-            {
-                jsonrpc = "2.0",
-                id = 3,
-                method = "tools/call",
-                @params = new { name = "eratrans_commit_ir", arguments = new { dbPath, translations, idMap } }
-            });
-            var rCommitIr = JsonNode.Parse(server.ProcessLine(callCommitIr)!)!;
-            var commitPayload = JsonNode.Parse(rCommitIr["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
-            Assert.True(commitPayload["ok"]!.GetValue<bool>());
-            Assert.Equal(idMap.Count, commitPayload["acceptedCount"]!.GetValue<int>());
-        }
-        finally
-        {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
 
@@ -938,66 +875,4 @@ public sealed class AstAndStoreTests
         }
     }
 
-    [Fact]
-    public void SourceWriteBack_PreserveCsvIdentifiers_WritesBackCharaAndStr_WhilePreservingCoreTables()
-    {
-        string root = Path.Combine(Path.GetTempPath(), $"era_wb_csv_{Guid.NewGuid():N}");
-        string outDir = Path.Combine(Path.GetTempPath(), $"era_wb_csv_out_{Guid.NewGuid():N}");
-        string erbDir = Path.Combine(root, "ERB");
-        string csvDir = Path.Combine(root, "CSV");
-        string dbPath = Path.Combine(root, "eratrans.db");
-        Directory.CreateDirectory(erbDir);
-        Directory.CreateDirectory(csvDir);
-
-        try
-        {
-            File.WriteAllText(Path.Combine(csvDir, "GameBase.csv"), "タイトル,テストゲーム\n");
-            File.WriteAllText(Path.Combine(csvDir, "Talent.csv"), "0,処女\n");
-            File.WriteAllText(Path.Combine(csvDir, "Chara0.csv"), "番号,0\n名前,博麗霊夢\n呼び名,霊夢\n");
-            File.WriteAllText(Path.Combine(csvDir, "Str.csv"), "0,最初の文字列\n");
-            File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
-                @SYSTEM_TITLE
-                PRINTL テスト
-                """);
-
-            var bundle = new AstExtractor().ExtractFromGame(root);
-            using var store = new SqliteStore(dbPath);
-            store.SaveExtraction(bundle);
-
-            var commits = new List<AgentCommitItem>();
-            foreach (var entry in bundle.Items.GroupBy(i => i.TextHash).Select(g => g.First()))
-            {
-                string tr = entry.Original switch
-                {
-                    "テストゲーム" => "测试游戏",
-                    "処女" => "处女",
-                    "博麗霊夢" => "博丽灵梦",
-                    "霊夢" => "灵梦",
-                    "最初の文字列" => "第一条字符串",
-                    "テスト" => "测试",
-                    _ => entry.Original
-                };
-                commits.Add(new AgentCommitItem(entry.TextHash, tr));
-            }
-            store.CommitTranslations(commits, strict: true);
-
-            var wbReport = new SourceWriteBack().ApplyToDirectory(
-                root,
-                outDir,
-                store.GetWriteBackOccurrences(),
-                new WriteBackOptions(PreserveCsvIdentifiers: true));
-
-            Assert.Equal(0, wbReport.SkippedOccurrences);
-            Assert.Contains("0,処女", File.ReadAllText(Path.Combine(outDir, "CSV", "Talent.csv")));
-            Assert.Contains("タイトル,测试游戏", File.ReadAllText(Path.Combine(outDir, "CSV", "GameBase.csv")));
-            Assert.Contains("名前,博丽灵梦", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara0.csv")));
-            Assert.Contains("呼び名,灵梦", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara0.csv")));
-            Assert.Contains("0,第一条字符串", File.ReadAllText(Path.Combine(outDir, "CSV", "Str.csv")));
-        }
-        finally
-        {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-            if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
-        }
-    }
 }

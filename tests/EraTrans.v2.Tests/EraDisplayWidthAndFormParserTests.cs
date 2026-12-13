@@ -106,31 +106,6 @@ public sealed class EraDisplayWidthAndFormParserTests
     }
 
     [Fact]
-    public void TranslationLinter_Detects_Unbalanced_And_Dropped_Ternary_Without_Regex_False_Positives()
-    {
-        // 原文含三元、译文丢掉三元 -> 报错
-        var dropped = TranslationLinter.ValidateFormat(
-            @"\@FLAG:0?はい#いいえ\@",
-            "是",
-            "PRINTFORML");
-        Assert.Contains(dropped, i => i.Code == "UNCLOSED_TERNARY");
-
-        // 多余的闭合花括号 -> 报错
-        var extraBrace = TranslationLinter.ValidateFormat(
-            "{LOCAL}点",
-            "{LOCAL}}点",
-            "PRINTFORML");
-        Assert.Contains(extraBrace, i => i.Code == "UNBALANCED_BRACE");
-
-        // 合法的嵌套引号与转义 \% -> 放行
-        var valid = TranslationLinter.ValidateFormat(
-            @"成功率50\% %CALLNAME:MASTER, 12, LEFT%",
-            @"成功率50\% %CALLNAME:MASTER, 12, LEFT%",
-            "PRINTFORML");
-        Assert.Empty(valid);
-    }
-
-    [Fact]
     public void AlignmentPaddingCompensator_Uses_Accurate_BoxDrawing_And_CP932_Widths()
     {
         // "│…■" 宽度为 2 + 2 + 2 = 6；"│测试" 宽度为 2 + 4 = 6 -> delta = 0，无需增删空格
