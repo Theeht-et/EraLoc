@@ -75,7 +75,7 @@ public sealed partial class PrunedIrProtocol
         "PRINTSINGLE", "PRINTSINGLEFORM"
     };
 
-    [GeneratedRegex(@"(?:,|\b)\s*(\d+)\s*(?:,|\s*(?:LEFT|RIGHT)\s*)?(?:%|\})", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@",\s*(\d+)\s*(?:,\s*(?:LEFT|RIGHT)\s*)?(?=%|\})", RegexOptions.IgnoreCase)]
     private static partial Regex FormatWidthRegex();
 
     public PrunedIrPayload? BuildNextIr(
@@ -151,6 +151,7 @@ public sealed partial class PrunedIrProtocol
         var prevBranch = Array.Empty<string>();
         string? prevFile = null;
         string? prevFunc = null;
+        string? prevBlockLabel = null;
         var idPool = BuildChunkIdPool(chunk.ChunkId, chunk.Items.Count);
         int nextIdIdx = 0;
         bool inConcat = false;
@@ -182,6 +183,7 @@ public sealed partial class PrunedIrProtocol
                 sb.AppendLine($"[FUNC] @{itemFunc} ({itemFile})");
                 prevFile = itemFile;
                 prevFunc = itemFunc;
+                prevBlockLabel = null;
             }
 
             var curBranch = item.BranchPath.ToArray();
@@ -197,6 +199,15 @@ public sealed partial class PrunedIrProtocol
             {
                 EmitBranchDiff(sb, prevBranch, curBranch);
                 prevBranch = curBranch;
+                prevBlockLabel = null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(item.BlockLabel) &&
+                !string.Equals(prevBlockLabel, item.BlockLabel, StringComparison.Ordinal) &&
+                (curBranch.Length == 0 || !string.Equals(curBranch[^1], item.BlockLabel, StringComparison.Ordinal)))
+            {
+                sb.AppendLine($"{Indent(curBranch.Length)}# {item.BlockLabel}");
+                prevBlockLabel = item.BlockLabel;
             }
 
             bool isInline = InlinePrintKinds.Contains(item.CommandKind);
@@ -558,15 +569,26 @@ public sealed partial class PrunedIrProtocol
     private static string BuildSemanticTags(AgentWorkItem item)
     {
         var tags = new StringBuilder();
+        if (string.Equals(item.CommandKind, "CSV", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(item.CsvField))
+        {
+            tags.Append($"[{item.CsvField}]");
+            int colon = item.CsvField.IndexOf(':');
+            string table = colon >= 0 ? item.CsvField[..colon] : item.CsvField;
+            if (EraTrans.Core.Text.EraTextUtils.IsCoreIdentifierCsvTable(table))
+                tags.Append("[GLOSSARY_ONLY]");
+        }
         if (item.CommandKind.StartsWith("PRINTBUTTON", StringComparison.OrdinalIgnoreCase))
             tags.Append("[BTN]");
         if (item.CommandKind.StartsWith("HTML_PRINT", StringComparison.OrdinalIgnoreCase))
             tags.Append("[HTML]");
+        if (item.CommandKind.StartsWith("DATA", StringComparison.OrdinalIgnoreCase))
+            tags.Append("[DATA]");
 
         if (item.CommandKind.EndsWith("C", StringComparison.OrdinalIgnoreCase) &&
             !item.CommandKind.Equals("PRINTSINGLE", StringComparison.OrdinalIgnoreCase))
         {
-            tags.Append("[ALIGN_C]");
+            tags.Append($"[ALIGN_C:MAX{TranslationLinter.DefaultMaxPrintCWidth}]");
         }
         else
         {
