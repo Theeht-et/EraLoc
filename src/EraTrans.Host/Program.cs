@@ -1,8 +1,6 @@
-using EraTrans.Core.Overlay;
 using System.Text.Json;
 using EraTrans.Core.Models;
 using EraTrans.Core.Validation;
-using EraTrans.Emuera;
 using EraTrans.Host.Translation;
 using EraTrans.Store;
 using MinorShift.Emuera.Headless;
@@ -148,18 +146,15 @@ public static class Program
     private static int RunInit(string? gameDir, string dbPath)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
-        var extractor = new AstExtractor();
-        var bundle = extractor.ExtractFromGame(gameDir);
-        using var store = new SqliteStore(dbPath);
-        var diff = store.SaveExtractionWithDiff(bundle);
+        var result = HostWorkflows.Init(gameDir, dbPath, includeStats: false);
         Console.WriteLine(JsonSerializer.Serialize(new
         {
-            ok = true,
-            dbPath,
-            functionCount = bundle.Functions.Count,
-            occurrenceCount = bundle.Items.Count,
-            diagnostics = bundle.Diagnostics,
-            diff
+            ok = result.Ok,
+            dbPath = result.DbPath,
+            functionCount = result.FunctionCount,
+            occurrenceCount = result.OccurrenceCount,
+            diagnostics = result.Diagnostics,
+            diff = result.Diff
         }, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
@@ -181,7 +176,7 @@ public static class Program
         string? filePrefix,
         int leaseSeconds)
     {
-        var tier = ParseOptionalTranslationTier(tierArg, "--tier")
+        var tier = HostWorkflows.ParseOptionalTranslationTier(tierArg, "--tier")
             ?? TranslationTier.L1_CoreSkeleton;
 
         using var store = new SqliteStore(dbPath);
@@ -224,7 +219,7 @@ public static class Program
         bool csvFirst,
         bool dryRun)
     {
-        var tier = ParseOptionalTranslationTier(tierArg, "--tier")
+        var tier = HostWorkflows.ParseOptionalTranslationTier(tierArg, "--tier")
             ?? TranslationTier.L1_CoreSkeleton;
 
         if (!dryRun && string.IsNullOrWhiteSpace(apiKey) && apiBase.Contains("openai.com", StringComparison.OrdinalIgnoreCase))
@@ -314,7 +309,7 @@ public static class Program
         bool onlyPending,
         int limit)
     {
-        TranslationTier? tier = ParseOptionalTranslationTier(tierArg, "--tier");
+        TranslationTier? tier = HostWorkflows.ParseOptionalTranslationTier(tierArg, "--tier");
         using var store = new SqliteStore(dbPath);
         var files = store.GetProgressByFile(tier, filePrefix, groupDepth, onlyPending, limit);
         Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, count = files.Count, files }, AgentTranslationDefaults.JsonOpts));
@@ -346,7 +341,7 @@ public static class Program
         int limit,
         int offset)
     {
-        TextStage? stage = ParseOptionalTextStage(stageArg, "--stage");
+        TextStage? stage = HostWorkflows.ParseOptionalTextStage(stageArg, "--stage");
         using var store = new SqliteStore(dbPath);
         var result = store.QueryTexts(relFile, funcName, stage, search, textHash, limit, offset);
         Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, totalMatched = result.TotalMatched, items = result.Items }, AgentTranslationDefaults.JsonOpts));
@@ -361,7 +356,7 @@ public static class Program
         bool strict)
     {
         if (string.IsNullOrWhiteSpace(textHash)) return Fail("Missing --hash <textHash>");
-        TextStage? stage = ParseOptionalTextStage(stageArg, "--stage");
+        TextStage? stage = HostWorkflows.ParseOptionalTextStage(stageArg, "--stage");
         using var store = new SqliteStore(dbPath);
         var report = store.UpdateText(textHash, translation, stage, strict);
         Console.WriteLine(JsonSerializer.Serialize(new { ok = report.RejectedCount == 0, dbPath, report }, AgentTranslationDefaults.JsonOpts));
@@ -376,7 +371,7 @@ public static class Program
         string? fromStageArg,
         bool includeVerified)
     {
-        TextStage? fromStage = ParseOptionalTextStage(fromStageArg, "--from-stage");
+        TextStage? fromStage = HostWorkflows.ParseOptionalTextStage(fromStageArg, "--from-stage");
         IReadOnlyList<string>? hashes = string.IsNullOrWhiteSpace(textHash) ? null : [textHash];
         using var store = new SqliteStore(dbPath);
         var report = store.ResetTexts(hashes, relFile, funcName, fromStage, includeVerified);
@@ -384,58 +379,12 @@ public static class Program
         return 0;
     }
 
-    private static TranslationTier? ParseOptionalTranslationTier(string? raw, string argName)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-            return null;
-        if (!Enum.TryParse<TranslationTier>(raw.Trim(), true, out var parsed) || !Enum.IsDefined(parsed))
-            throw new ArgumentException($"Invalid {argName} '{raw}'. Allowed values: L0_DeadOrNoise, L1_CoreSkeleton, L2_ReachableGameplay, L3_BulkContentAndKojo.");
-        return parsed;
-    }
-
-    private static TextStage? ParseOptionalTextStage(string? raw, string argName)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-            return null;
-        if (!Enum.TryParse<TextStage>(raw.Trim(), true, out var parsed) || !Enum.IsDefined(parsed))
-            throw new ArgumentException($"Invalid {argName} '{raw}'. Allowed values: Pending, Ignored, Translated, Verified.");
-        return parsed;
-    }
-
     private static int RunVerify(string? gameDir, string? baselineDir)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
-
-        var verifier = new EmueraVerifier();
-        if (!string.IsNullOrWhiteSpace(baselineDir))
-        {
-            var diff = verifier.VerifyWithBaseline(gameDir, baselineDir);
-            bool ok = diff.NewLevel2 <= 0 && diff.NewLevel3 <= 0;
-            Console.WriteLine(JsonSerializer.Serialize(new
-            {
-                ok,
-                report = diff.Report,
-                baseline = diff.Baseline,
-                newLevel1 = diff.NewLevel1,
-                newLevel2 = diff.NewLevel2,
-                newLevel3 = diff.NewLevel3,
-                newDiagnostics = diff.NewDiagnostics
-            }, AgentTranslationDefaults.JsonOpts));
-            return ok ? 0 : 1;
-        }
-
-        var report = verifier.Verify(gameDir);
-        Console.WriteLine(JsonSerializer.Serialize(new
-        {
-            ok = report.Success,
-            report,
-            baseline = (EmueraVerifyReport?)null,
-            newLevel1 = (int?)null,
-            newLevel2 = (int?)null,
-            newLevel3 = (int?)null,
-            newDiagnostics = (IReadOnlyList<EmueraDiagnosticItem>?)null
-        }, AgentTranslationDefaults.JsonOpts));
-        return report.Success ? 0 : 1;
+        var result = HostWorkflows.Verify(gameDir, baselineDir);
+        Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
+        return result.Ok ? 0 : 1;
     }
 
     private static int RunLint(string dbPath, int maxPrintCWidth, int limit)
@@ -488,26 +437,20 @@ public static class Program
                 cases = JsonSerializer.Deserialize<List<BatchTestCase>>(stdin, AgentTranslationDefaults.JsonOpts) ?? [];
         }
 
-        bool isSmoke = smoke || cases.Count == 0;
-        if (isSmoke)
-        {
-            cases = [new BatchTestCase("smoke_title", "SYSTEM_TITLE", Inputs: null, UseTitleFlow: true, AutoEnsureCharacter: true)];
-        }
-
-        I18nOverlay? overlay = !string.IsNullOrWhiteSpace(overlayPath)
-            ? I18nOverlay.LoadFromFile(overlayPath)
-            : null;
-        using var session = new HeadlessRuntimeSession();
-        session.Initialize(gameDir, overlay != null ? overlay.Translate : null);
-        var report = session.RunBatch(new BatchRunRequest(cases, MaxLineWidthChars: maxWidthChars));
+        var result = HostWorkflows.RunBatch(
+            gameDir: gameDir,
+            cases: cases,
+            smoke: smoke,
+            overlayPath: overlayPath,
+            maxLineWidthChars: maxWidthChars);
         Console.WriteLine(JsonSerializer.Serialize(new
         {
-            ok = report.FailedCases == 0,
-            smokeMode = isSmoke,
-            overlayApplied = overlay != null,
-            report
+            ok = result.Ok,
+            smokeMode = result.SmokeMode,
+            overlayApplied = result.OverlayApplied,
+            report = result.Report
         }, AgentTranslationDefaults.JsonOpts));
-        return report.FailedCases == 0 ? 0 : 2;
+        return result.Ok ? 0 : 2;
     }
 
     private static int RunMcp(string dbPath)
