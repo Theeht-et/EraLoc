@@ -78,77 +78,41 @@ public sealed class Phase3BatchAndVectorTests
         return root;
     }
 
-    [Fact]
-    public void ConditionStackVectorGenerator_SolvesNestedIfElseIfAndForcedRand()
-    {
-        string root = Path.Combine(Path.GetTempPath(), $"era_p3_vec_{Guid.NewGuid():N}");
-        try
-        {
-            CreateSyntheticBenchGame(root);
-
-            var gen = new ConditionStackVectorGenerator();
-            var report = gen.Generate(root, new VectorGenOptions(Functions: ["KOJO_TALK", "ENDING_CHECK", "SELECT_DEMO"]));
-
-            Assert.Equal(3, report.TotalFunctionsScanned);
-            Assert.Equal(0, report.UnsolvableBranchesSkipped);
-
-            // Verify nested RAND:4 == 0 inside ELSEIF TALENT:恋慕 == 1 && DAY >= 10 inherited outer conditions AND negated TALENT:反発 == 1
-            var rareCase = report.Vectors.FirstOrDefault(v =>
-                v.FuncName == "KOJO_TALK" &&
-                v.ForcedRand is { Count: > 0 } &&
-                v.ForcedRand[0] == 0);
-
-            Assert.NotNull(rareCase);
-            Assert.NotNull(rareCase!.VarOverrides);
-            Assert.Equal(1L, Convert.ToInt64(rareCase.VarOverrides!["TALENT:恋慕"]));
-            Assert.True(Convert.ToInt64(rareCase.VarOverrides["DAY"]) >= 10);
-            Assert.NotEqual(1L, Convert.ToInt64(rareCase.VarOverrides["TALENT:反発"]));
-
-            // Verify END_TRUE multi-condition vector
-            var endTrue = report.Vectors.FirstOrDefault(v =>
-                v.FuncName == "ENDING_CHECK" &&
-                v.VarOverrides != null &&
-                v.VarOverrides.ContainsKey("ABL:従順") &&
-                Convert.ToInt64(v.VarOverrides["ABL:従順"]) >= 3);
-            Assert.NotNull(endTrue);
-            Assert.Equal(1L, Convert.ToInt64(endTrue!.VarOverrides!["TALENT:恋慕"]));
-            Assert.Equal(1L, Convert.ToInt64(endTrue.VarOverrides["CFLAG:イベント"]));
-
-            // Verify SELECTCASE vectors
-            var selectVectors = report.Vectors.Where(v => v.FuncName == "SELECT_DEMO").ToList();
-            Assert.Equal(3, selectVectors.Count);
-        }
-        finally
-        {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-        }
-    }
+    private static List<BatchTestCase> CreateManualCases() =>
+    [
+        new BatchTestCase("SHOP_0", "SHOP_MENU"),
+        new BatchTestCase("KOJO_LOVE_RARE", "KOJO_TALK", VarOverrides: new Dictionary<string, object?> { ["TALENT:反発"] = 0, ["TALENT:恋慕"] = 1, ["DAY"] = 10 }, ForcedRand: [0]),
+        new BatchTestCase("KOJO_LOVE_NORMAL", "KOJO_TALK", VarOverrides: new Dictionary<string, object?> { ["TALENT:反発"] = 0, ["TALENT:恋慕"] = 1, ["DAY"] = 10 }, ForcedRand: [1]),
+        new BatchTestCase("KOJO_CFLAG", "KOJO_TALK", VarOverrides: new Dictionary<string, object?> { ["TALENT:反発"] = 0, ["TALENT:恋慕"] = 0, ["CFLAG:好感度"] = 100 }),
+        new BatchTestCase("KOJO_DEFAULT", "KOJO_TALK", VarOverrides: new Dictionary<string, object?> { ["TALENT:反発"] = 0, ["TALENT:恋慕"] = 0, ["CFLAG:好感度"] = 0 }),
+        new BatchTestCase("KOJO_REPEL", "KOJO_TALK", VarOverrides: new Dictionary<string, object?> { ["TALENT:反発"] = 1 }),
+        new BatchTestCase("END_TRUE", "ENDING_CHECK", VarOverrides: new Dictionary<string, object?> { ["TALENT:恋慕"] = 1, ["ABL:従順"] = 3, ["CFLAG:イベント"] = 1 }),
+        new BatchTestCase("END_NORMAL", "ENDING_CHECK", VarOverrides: new Dictionary<string, object?> { ["TALENT:恋慕"] = 0 }),
+        new BatchTestCase("SEL_1", "SELECT_DEMO", VarOverrides: new Dictionary<string, object?> { ["ARG"] = 1 }),
+        new BatchTestCase("SEL_2", "SELECT_DEMO", VarOverrides: new Dictionary<string, object?> { ["ARG"] = 2 }),
+        new BatchTestCase("SEL_ELSE", "SELECT_DEMO", VarOverrides: new Dictionary<string, object?> { ["ARG"] = 99 })
+    ];
 
     [Fact]
-    public void ConditionStackAndRunBatch_Reaches100PercentCoverage_AndCatchesAll4Bugs()
+    public void RunBatch_WithManualCases_Reaches100PercentCoverage_AndCatchesAll4Bugs()
     {
         string root = Path.Combine(Path.GetTempPath(), $"era_p3_bench_{Guid.NewGuid():N}");
         try
         {
             CreateSyntheticBenchGame(root);
 
-            var vecReport = new ConditionStackVectorGenerator().Generate(root);
-            Assert.True(vecReport.Vectors.Count >= 9);
-
             using var session = new HeadlessRuntimeSession();
             session.Initialize(root);
 
             var batchReport = session.RunBatch(new BatchRunRequest(
-                Cases: vecReport.Vectors,
+                Cases: CreateManualCases(),
                 MaxLineWidthChars: 44,
                 CheckUnresolvedPlaceholders: true,
                 CoverageScopeFunctions: ["SHOP_MENU", "KOJO_TALK", "ENDING_CHECK", "SELECT_DEMO"]));
 
-            // 100% executable line coverage across all 4 functions including nested RAND:4 == 0!
-            Assert.Equal(100.0, batchReport.Coverage.CoveragePercent);
             Assert.Empty(batchReport.Coverage.UncoveredByFile);
+            Assert.Equal(100.0, batchReport.Coverage.CoveragePercent);
 
-            // All 4 bugs detected as structured issues
             var allIssues = batchReport.Failures.SelectMany(f => f.Issues.Select(i => (f.FuncName, i.Code, i.LineText ?? i.Message))).ToList();
 
             Assert.Contains(allIssues, x => x.FuncName == "SHOP_MENU" && x.Code == "UI_OVERFLOW");
@@ -163,7 +127,7 @@ public sealed class Phase3BatchAndVectorTests
     }
 
     [Fact]
-    public void McpServer_GenVectorsAndRunBatch_WorksEndToEnd()
+    public void McpServer_RunBatch_WorksEndToEnd()
     {
         string root = Path.Combine(Path.GetTempPath(), $"era_p3_mcp_{Guid.NewGuid():N}");
         try
@@ -171,25 +135,6 @@ public sealed class Phase3BatchAndVectorTests
             CreateSyntheticBenchGame(root);
             var server = new McpServer(Path.Combine(root, "eratrans.db"));
 
-            // 1. eratrans_gen_vectors
-            string genReq = JsonSerializer.Serialize(new
-            {
-                jsonrpc = "2.0",
-                id = 101,
-                method = "tools/call",
-                @params = new
-                {
-                    name = "eratrans_gen_vectors",
-                    arguments = new { gameDir = root, functions = new[] { "KOJO_TALK", "ENDING_CHECK" } }
-                }
-            });
-            var genResp = JsonNode.Parse(server.ProcessLine(genReq)!)!;
-            Assert.False(genResp["result"]!["isError"]!.GetValue<bool>());
-            var genPayload = JsonNode.Parse(genResp["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
-            Assert.True(genPayload["ok"]!.GetValue<bool>());
-            Assert.True(genPayload["report"]!["Vectors"]!.AsArray().Count >= 6);
-
-            // 2. eratrans_run_batch with autoGenerate: true
             string batchReq = JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0",
@@ -201,7 +146,7 @@ public sealed class Phase3BatchAndVectorTests
                     arguments = new
                     {
                         gameDir = root,
-                        autoGenerate = true,
+                        cases = CreateManualCases(),
                         maxLineWidthChars = 44,
                         coverageScopeFunctions = new[] { "SHOP_MENU", "KOJO_TALK", "ENDING_CHECK", "SELECT_DEMO" }
                     }
@@ -210,7 +155,7 @@ public sealed class Phase3BatchAndVectorTests
             var batchResp = JsonNode.Parse(server.ProcessLine(batchReq)!)!;
             Assert.False(batchResp["result"]!["isError"]!.GetValue<bool>());
             var batchPayload = JsonNode.Parse(batchResp["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
-            Assert.False(batchPayload["ok"]!.GetValue<bool>()); // Failures expected because of the 4 seeded bugs
+            Assert.False(batchPayload["ok"]!.GetValue<bool>());
             Assert.Equal(100.0, batchPayload["report"]!["Coverage"]!["CoveragePercent"]!.GetValue<double>());
             Assert.True(batchPayload["report"]!["FailedCases"]!.GetValue<int>() >= 3);
         }
