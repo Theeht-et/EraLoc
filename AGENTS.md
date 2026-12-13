@@ -2,7 +2,7 @@
 
 This repository provides **EraTrans v2** (`eratrans`), an AI-Agent-native localization engine for ERA (Emuera) games built on `.NET 10 + SQLite + Emuera.Core AST`.
 
-When acting as a localization agent via the `eratrans` MCP server (configured in `.mcp.json`) or CLI, follow the workflow below.
+When acting as a localization agent via the `eratrans` MCP server (configured in `.mcp.json`) or CLI, follow the unified workflow below.
 
 ---
 
@@ -21,15 +21,16 @@ When acting as a localization agent via the `eratrans` MCP server (configured in
 
 ---
 
-## 2. Standard 3-Phase Translation Protocol
+## 2. Standard 3-Phase Translation Protocol (Pruned-IR Primary)
 
 ### Phase 1: Translate CSV Glossary Terms First
 CSV tables (`Abl.csv`, `Talent.csv`, `Train.csv`, `Item.csv`, `Flag.csv`, `Chara*.csv`, etc.) define core game terminology. Translating them first locks terminology before ERB dialogue/UI translation begins.
 
-1. Fetch CSV-only chunks:
-   - Call `eratrans_next` with `{"tier": "L1_CoreSkeleton", "csvOnly": true, "maxEntries": 80}` (repeat for `L2_ReachableGameplay` if any CSV items remain there).
+1. Fetch the next chunk (CSV terms are prioritized automatically before ERB in each tier):
+   - MCP: `eratrans_next_ir` with `{"tier": "L1_CoreSkeleton", "maxEntries": 80}`
+   - CLI: `dotnet run --project src/EraTrans.Host -- next-ir --db eratrans.db --tier L1_CoreSkeleton --map-out idmap.json`
 2. Translate concisely and consistently (keep UI/stat labels short and natural).
-3. Commit with `eratrans_commit` (`strict: true`). Committed CSV terms automatically sync into the `glossary` table and are injected as `glossaryHints` in subsequent ERB chunks.
+3. Commit via `eratrans_commit_ir` (with `idMap` from `next-ir`, or CLI `commit-ir --db eratrans.db --map idmap.json`). Committed CSV terms automatically sync into the `glossary` table and appear in `[GLOSSARY]` hints in subsequent ERB chunks.
 4. Optionally pin or adjust critical terms via `eratrans_glossary_upsert`.
 
 ### Phase 2: Translate ERB Scripts by Tier (`L1` -> `L2` -> `L3`)
@@ -39,43 +40,30 @@ Work through tiers in priority order:
 3. `L3_BulkContentAndKojo` — Character dialogue (`KOJO`) and bulk flavor text.
 
 For each chunk:
-1. Call `eratrans_next` with `{"tier": "<Tier>", "csvOnly": false, "maxChars": 6000, "maxEntries": 80}`.
-2. Translate every `original` string into natural target-language prose while honoring `glossaryHints` and `branchPath` / `funcName` context.
-3. Commit via `eratrans_commit` with `items: [{"hash": "...", "translation": "..."}]` and `strict: true`.
-4. If `eratrans_commit` rejects any item (`rejectedCount > 0`), fix the placeholder mismatch and re-commit only the rejected hashes before moving on.
+1. Call `eratrans_next_ir` with `{"tier": "<Tier>", "maxChars": 12000, "maxEntries": 80}`.
+2. Translate every `[N]` item into natural target-language prose while honoring `[GLOSSARY]` hints and branch context (`IF`/`CASE`).
+3. Commit via `eratrans_commit_ir` (both `commit-ir` and `commit` share the unified `TranslationLinter.ValidateCommit` gate).
+4. If any item is rejected, inspect the returned `Reason`, `RelFile`, `FuncName`, `LineNo`, and `Hint`, fix the rejected IDs, and re-commit with the same `idMap` (already-accepted items are skipped automatically).
+
+*(Legacy `eratrans_next` / `eratrans_commit` with explicit `hash` remain available when updating individual hashes directly.)*
 
 ### Strict Rules (Never Violate)
 - **Preserve all placeholders verbatim**: `%...%` (e.g. `%CALLNAME:TARGET%`, `%TOSTR(LOCAL)%`), `{...}` (e.g. `{LOCAL}`, `{0}`), and `\@...\@` inline conditionals. Never translate variable names, alter delimiter counts, or invent new placeholders.
-- **Keep formatting & escapes intact**: Preserve line structure, ERA escape sequences, and whitespace semantics expected by `Emuera.Core`.
-- **Use `glossaryHints`**: Always match established CSV terminology for abilities, talents, items, and character names.
+- **Keep formatting & HTML structure intact**: Preserve line structure, ERA escape sequences (`\%`), and `HTML_PRINT` tags/locked attributes.
+- **Respect `[GLOSSARY]` hints**: Match established CSV terminology for abilities, talents, items, and character names.
 
 ---
 
-## 3. Phase 3: Export & Verification
+## 3. Phase 3: Lint, Write-Back & Baseline Verification
 
-1. **Compatible Standalone Export (Recommended)**:
-   - MCP: `eratrans_apply` with `{"gameDir": "<source-game>", "outDir": "<output-dir>", "dbPath": "eratrans.db"}`
-   - CLI: `dotnet run --project src/EraTrans.Host -- apply --game "<source-game>" --out "<output-dir>" --db eratrans.db`
-   - Produces a complete playable copy of the game with translated ERB/CSV files written back (preserving original encodings including UTF-16 LE/BE and Shift-JIS/UTF-8).
-2. **Overlay Pack Export (Optional)**:
+1. **Static Lint**:
+   - MCP: `eratrans_lint` (`dbPath`)
+   - CLI: `dotnet run --project src/EraTrans.Host -- lint --db eratrans.db`
+   - Fix any `PRINTC_OVERFLOW` or formatting warnings before export.
+2. **Apply Write-Back & Verify**:
+   - MCP: `eratrans_apply` with `{"gameDir": "<source-game>", "outDir": "<output-dir>", "dbPath": "eratrans.db", "verify": true}`
+   - CLI: `dotnet run --project src/EraTrans.Host -- apply --game "<source-game>" --out "<output-dir>" --db eratrans.db --verify`
+   - Then run baseline diff verification to ensure zero newly introduced Emuera errors (`newLevel2 == 0 && newLevel3 == 0`):
+   - CLI: `dotnet run --project src/EraTrans.Host -- verify --game "<output-dir>" --baseline "<source-game>"`
+3. **Overlay Pack Export (Optional)**:
    - MCP: `eratrans_export` (`outPath: "overlay.json"`).
-3. **Re-parse Verification**:
-   - Run `eratrans_init` against `<output-dir>` using a temporary DB (e.g. `/tmp/verify.db`) to confirm `Emuera.Core` parses the exported game cleanly without syntax regressions.
-
----
-
-## 4. Unattended Batch Mode (Optional)
-
-For large games (`L3_BulkContentAndKojo` with tens of thousands of lines), you can run the built-in concurrent batch translator against any OpenAI-compatible endpoint:
-
-```bash
-dotnet run --project src/EraTrans.Host --configuration Release -- translate \
-  --db eratrans.db \
-  --tier L1_CoreSkeleton \
-  --api-base https://api.openai.com/v1 \
-  --api-key "$OPENAI_API_KEY" \
-  --model gpt-4o-mini \
-  --concurrency 4
-```
-
-Useful flags: `--dry-run`, `--no-csv-first`, `--max-chunks <N>`, `--max-chars <N>`, `--max-entries <N>`.

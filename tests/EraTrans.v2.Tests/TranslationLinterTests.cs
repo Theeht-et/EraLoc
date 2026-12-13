@@ -142,4 +142,59 @@ public sealed class TranslationLinterTests
             if (File.Exists(dbPath)) File.Delete(dbPath);
         }
     }
+
+    [Fact]
+    public void ValidateCommit_And_StoreRejections_Include_Location_And_Actionable_Hint()
+    {
+        var emptyIssues = TranslationLinter.ValidateCommit("テスト", "   ", "PRINTL");
+        Assert.Contains(emptyIssues, i => i.Code == "EMPTY_TRANSLATION" && !string.IsNullOrWhiteSpace(i.Hint));
+
+        string dbPath = Path.Combine(Path.GetTempPath(), $"eratrans_reject_meta_{Guid.NewGuid():N}.db");
+        try
+        {
+            using var store = new SqliteStore(dbPath);
+            var bundle = new ExtractionBundle(
+                Functions: [new ExtractedFunction("SHOW_UI", "ERB/UI.ERB", true, TranslationTier.L1_CoreSkeleton, 10)],
+                Items:
+                [
+                    new ExtractedItem(
+                        TextHash: "h_btn",
+                        Original: "決定",
+                        Tier: TranslationTier.L1_CoreSkeleton,
+                        Stage: TextStage.Pending,
+                        PlaceholderSig: "",
+                        RelFile: "ERB/UI.ERB",
+                        FuncName: "SHOW_UI",
+                        LineNo: 42,
+                        SpanStart: 11,
+                        SpanEnd: 13,
+                        CommandKind: "HTML_PRINT",
+                        BranchPath: [],
+                        CsvField: null)
+                ]);
+            store.SaveExtraction(bundle);
+
+            var bad = store.CommitTranslations(
+                [new AgentCommitItem("h_btn", "<button value='1'>确定")],
+                strict: true);
+            Assert.Equal(1, bad.RejectedCount);
+            var rej = bad.Rejections[0];
+            Assert.Equal("ERB/UI.ERB", rej.RelFile);
+            Assert.Equal("SHOW_UI", rej.FuncName);
+            Assert.Equal(42, rej.LineNo);
+            Assert.Equal("HTML_PRINT", rej.CommandKind);
+            Assert.False(string.IsNullOrWhiteSpace(rej.Hint));
+
+            // TextStage.Ignored 允许空译文提交
+            var ignored = store.CommitTranslations(
+                [new AgentCommitItem("h_btn", "", TextStage.Ignored)],
+                strict: true);
+            Assert.Equal(1, ignored.AcceptedCount);
+            Assert.Equal(0, ignored.RejectedCount);
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+        }
+    }
 }
