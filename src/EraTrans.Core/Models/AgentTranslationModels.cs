@@ -156,6 +156,17 @@ public sealed record WriteBackOptions(
     bool CompensateAlignmentPadding = true
 );
 
+public sealed record WriteBackSkippedItem(
+    string RelFile,
+    int LineNo,
+    int SpanStart,
+    int SpanEnd,
+    string Original,
+    string Translation,
+    string Reason,
+    string Hint
+);
+
 public sealed record WriteBackReport(
     string OutDir,
     int CopiedFiles,
@@ -163,7 +174,8 @@ public sealed record WriteBackReport(
     int AppliedOccurrences,
     int SkippedOccurrences,
     IReadOnlyList<string> Warnings,
-    DisplayNameInjectionReport? DisplayNameInjection = null
+    DisplayNameInjectionReport? DisplayNameInjection = null,
+    IReadOnlyList<WriteBackSkippedItem>? SkippedItems = null
 );
 
 public sealed record DisplayNameInjectionReport(
@@ -188,4 +200,13 @@ public sealed record EmueraVerifyReport(
     int Level2Count,
     int Level3Count,
     IReadOnlyList<EmueraDiagnosticItem> SampleDiagnostics
+);
+
+public sealed record EmueraBaselineDiffReport(
+    EmueraVerifyReport Report,
+    EmueraVerifyReport Baseline,
+    int NewLevel1,
+    int NewLevel2,
+    int NewLevel3,
+    IReadOnlyList<EmueraDiagnosticItem> NewDiagnostics
 );

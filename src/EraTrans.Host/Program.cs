@@ -54,6 +54,7 @@ public static class Program
                 "commit-ir" => RunCommitIr(
                     GetArg("--db") ?? "eratrans.db",
                     GetArg("--map") ?? throw new InvalidOperationException("Missing --map <idmap.json>"),
+                    GetArg("--in") ?? GetArg("--translations"),
                     args.Contains("--allow-partial", StringComparer.OrdinalIgnoreCase)),
                 "translate" => RunTranslate(
                     dbPath: GetArg("--db") ?? "eratrans.db",
@@ -172,15 +173,20 @@ public static class Program
         return 0;
     }
 
-    private static int RunCommitIr(string dbPath, string mapPath, bool allowPartial)
+    private static int RunCommitIr(string dbPath, string mapPath, string? inPath, bool allowPartial)
     {
-        string aiJson = Console.In.ReadToEnd();
+        string aiJson = !string.IsNullOrWhiteSpace(inPath)
+            ? File.ReadAllText(inPath)
+            : Console.In.ReadToEnd();
+        if (string.IsNullOrWhiteSpace(aiJson))
+            throw new InvalidOperationException("Missing translations JSON (pass --in <file> or pipe via stdin).");
+
         string mapJson = File.ReadAllText(mapPath);
         using var store = new SqliteStore(dbPath);
         var proto = new PrunedIrProtocol();
         var result = proto.CommitIr(store, aiJson, mapJson, allowPartial);
         Console.WriteLine(JsonSerializer.Serialize(result, JsonOpts));
-        return 0;
+        return result.Ok ? 0 : 2;
     }
 
     private static int RunCommit(string dbPath)
@@ -276,9 +282,22 @@ public static class Program
         var report = new SourceWriteBack().ApplyToDirectory(gameDir, outDir, occurrences, options, glossary);
 
         var lintReport = store.LintTranslations(maxIssues: 50);
-        EmueraVerifyReport? verifyReport = verify ? new EmueraVerifier().Verify(outDir) : null;
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = lintReport.ErrorCount == 0, dbPath, report, lintReport, verifyReport }, JsonOpts));
-        return lintReport.ErrorCount == 0 ? 0 : 2;
+        EmueraBaselineDiffReport? verifyDiff = verify ? new EmueraVerifier().VerifyWithBaseline(outDir, gameDir) : null;
+        bool ok = lintReport.ErrorCount == 0 && (verifyDiff is null || (verifyDiff.NewLevel2 <= 0 && verifyDiff.NewLevel3 <= 0));
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            ok,
+            dbPath,
+            report,
+            lintReport,
+            verifyReport = verifyDiff?.Report,
+            baselineReport = verifyDiff?.Baseline,
+            newLevel1 = verifyDiff?.NewLevel1,
+            newLevel2 = verifyDiff?.NewLevel2,
+            newLevel3 = verifyDiff?.NewLevel3,
+            newDiagnostics = verifyDiff?.NewDiagnostics
+        }, JsonOpts));
+        return ok ? 0 : 2;
     }
 
     private static int RunVerify(string? gameDir, string? baselineDir)
@@ -286,11 +305,34 @@ public static class Program
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
 
         var verifier = new EmueraVerifier();
+        if (!string.IsNullOrWhiteSpace(baselineDir))
+        {
+            var diff = verifier.VerifyWithBaseline(gameDir, baselineDir);
+            bool ok = diff.NewLevel2 <= 0 && diff.NewLevel3 <= 0;
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                ok,
+                report = diff.Report,
+                baseline = diff.Baseline,
+                newLevel1 = diff.NewLevel1,
+                newLevel2 = diff.NewLevel2,
+                newLevel3 = diff.NewLevel3,
+                newDiagnostics = diff.NewDiagnostics
+            }, JsonOpts));
+            return ok ? 0 : 1;
+        }
+
         var report = verifier.Verify(gameDir);
-        EmueraVerifyReport? baseline = !string.IsNullOrWhiteSpace(baselineDir) ? verifier.Verify(baselineDir) : null;
-        int? newLevel2 = baseline != null ? report.Level2Count - baseline.Level2Count : null;
-        int? newLevel3 = baseline != null ? report.Level3Count - baseline.Level3Count : null;
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.Success, report, baseline, newLevel2, newLevel3 }, JsonOpts));
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            ok = report.Success,
+            report,
+            baseline = (EmueraVerifyReport?)null,
+            newLevel1 = (int?)null,
+            newLevel2 = (int?)null,
+            newLevel3 = (int?)null,
+            newDiagnostics = (IReadOnlyList<EmueraDiagnosticItem>?)null
+        }, JsonOpts));
         return report.Success ? 0 : 1;
     }
 
@@ -390,7 +432,7 @@ public static class Program
               next      --db <path> [--tier L1_...]  Fetch next chunk with folded branch_path context
               commit    --db <path>                  Read [{hash, translation}] from stdin & auto-propagate
               next-ir   --db <path> [--tier L1_...] [--map-out <file>]  Fetch Pruned-IR chunk for AI
-              commit-ir --db <path> --map <idmap.json> [--allow-partial] Commit minimal {"id":"trans"} JSON
+              commit-ir --db <path> --map <idmap.json|next-ir.json> [--in <tr.json>] [--allow-partial] Commit minimal {"id":"trans"} JSON
               translate --db <path> [--tier L1_...]  Run automated LLM batch translation with CSV-first glossary & retry
                         [--api-base <url>] [--api-key <key>] [--model <name>]
                         [--max-chars 4000] [--max-entries 40] [--max-chunks 0]

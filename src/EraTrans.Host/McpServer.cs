@@ -277,8 +277,21 @@ public sealed class McpServer
             new WriteBackOptions(preserveCsvIds, injectDisplayNames),
             glossary);
         var lintReport = store.LintTranslations(maxIssues: 50);
-        EmueraVerifyReport? verifyReport = verify ? new EmueraVerifier().Verify(outDir) : null;
-        return new { ok = lintReport.ErrorCount == 0, dbPath, report, lintReport, verifyReport };
+        EmueraBaselineDiffReport? verifyDiff = verify ? new EmueraVerifier().VerifyWithBaseline(outDir, gameDir) : null;
+        bool ok = lintReport.ErrorCount == 0 && (verifyDiff is null || (verifyDiff.NewLevel2 <= 0 && verifyDiff.NewLevel3 <= 0));
+        return new
+        {
+            ok,
+            dbPath,
+            report,
+            lintReport,
+            verifyReport = verifyDiff?.Report,
+            baselineReport = verifyDiff?.Baseline,
+            newLevel1 = verifyDiff?.NewLevel1,
+            newLevel2 = verifyDiff?.NewLevel2,
+            newLevel3 = verifyDiff?.NewLevel3,
+            newDiagnostics = verifyDiff?.NewDiagnostics
+        };
     }
 
     private object CallVerify(JsonObject args)
@@ -287,11 +300,33 @@ public sealed class McpServer
             ?? throw new ArgumentException("Missing required argument: gameDir");
         string? baselineDir = args["baselineDir"]?.GetValue<string>();
         var verifier = new EmueraVerifier();
+        if (!string.IsNullOrWhiteSpace(baselineDir))
+        {
+            var diff = verifier.VerifyWithBaseline(gameDir, baselineDir);
+            bool ok = diff.NewLevel2 <= 0 && diff.NewLevel3 <= 0;
+            return new
+            {
+                ok,
+                report = diff.Report,
+                baseline = diff.Baseline,
+                newLevel1 = diff.NewLevel1,
+                newLevel2 = diff.NewLevel2,
+                newLevel3 = diff.NewLevel3,
+                newDiagnostics = diff.NewDiagnostics
+            };
+        }
+
         var report = verifier.Verify(gameDir);
-        EmueraVerifyReport? baseline = !string.IsNullOrWhiteSpace(baselineDir) ? verifier.Verify(baselineDir) : null;
-        int? newLevel2 = baseline != null ? report.Level2Count - baseline.Level2Count : null;
-        int? newLevel3 = baseline != null ? report.Level3Count - baseline.Level3Count : null;
-        return new { ok = report.Success, report, baseline, newLevel2, newLevel3 };
+        return new
+        {
+            ok = report.Success,
+            report,
+            baseline = (EmueraVerifyReport?)null,
+            newLevel1 = (int?)null,
+            newLevel2 = (int?)null,
+            newLevel3 = (int?)null,
+            newDiagnostics = (IReadOnlyList<EmueraDiagnosticItem>?)null
+        };
     }
 
     private object CallLint(JsonObject args)

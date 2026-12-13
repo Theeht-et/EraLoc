@@ -30,7 +30,7 @@ CSV tables (`Abl.csv`, `Talent.csv`, `Train.csv`, `Item.csv`, `Flag.csv`, `Chara
    - MCP: `eratrans_next_ir` with `{"tier": "L1_CoreSkeleton", "maxEntries": 80}`
    - CLI: `dotnet run --project src/EraTrans.Host -- next-ir --db eratrans.db --tier L1_CoreSkeleton --map-out idmap.json`
 2. Translate concisely and consistently (keep UI/stat labels short and natural).
-3. Commit via `eratrans_commit_ir` (with `idMap` from `next-ir`, or CLI `commit-ir --db eratrans.db --map idmap.json`). Committed CSV terms automatically sync into the `glossary` table and appear in `[GLOSSARY]` hints in subsequent ERB chunks.
+3. Commit via `eratrans_commit_ir` (with `idMap` from `next-ir`, or CLI `commit-ir --db eratrans.db --map idmap.json --in tr.json`, where `--map` also accepts the full `next-ir` JSON output). Committed CSV terms automatically sync into the `glossary` table and appear in `[GLOSSARY]` hints in subsequent ERB chunks.
 4. Optionally pin or adjust critical terms via `eratrans_glossary_upsert`.
 
 ### Phase 2: Translate ERB Scripts by Tier (`L1` -> `L2` -> `L3`)
@@ -63,7 +63,8 @@ For each chunk:
 2. **Apply Write-Back & Verify**:
    - MCP: `eratrans_apply` with `{"gameDir": "<source-game>", "outDir": "<output-dir>", "dbPath": "eratrans.db", "verify": true}`
    - CLI: `dotnet run --project src/EraTrans.Host -- apply --game "<source-game>" --out "<output-dir>" --db eratrans.db --verify`
-   - Then run baseline diff verification to ensure zero newly introduced Emuera errors (`newLevel2 == 0 && newLevel3 == 0`):
-   - CLI: `dotnet run --project src/EraTrans.Host -- verify --game "<output-dir>" --baseline "<source-game>"`
+   - `apply --verify` automatically runs baseline diffing against `<source-game>` and returns `newLevel2`, `newLevel3`, `newDiagnostics`, plus structured `SkippedItems` (with `Reason` and `Hint`) if any occurrence could not be patched.
+   - You can also re-run standalone baseline diff verification anytime:
+     CLI: `dotnet run --project src/EraTrans.Host -- verify --game "<output-dir>" --baseline "<source-game>"`
 3. **Overlay Pack Export (Optional)**:
    - MCP: `eratrans_export` (`outPath: "overlay.json"`).

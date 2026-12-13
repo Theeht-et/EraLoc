@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using EraTrans.Core.Models;
 using EraTrans.Core.Text;
@@ -41,6 +42,16 @@ public sealed record IrLinterIssue(
     string? FuncName = null,
     string? CommandKind = null,
     string? Hint = null
+);
+
+public sealed record CommitIrReport(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("acceptedCount")] int AcceptedCount,
+    [property: JsonPropertyName("propagatedOccurrences")] int PropagatedOccurrences,
+    [property: JsonPropertyName("linterRejectedCount")] int LinterRejectedCount,
+    [property: JsonPropertyName("linterRejections")] IReadOnlyList<IrLinterIssue> LinterRejections,
+    [property: JsonPropertyName("storeRejectedCount")] int StoreRejectedCount,
+    [property: JsonPropertyName("storeRejections")] IReadOnlyList<CommitRejection> StoreRejections
 );
 
 public sealed partial class PrunedIrProtocol
@@ -220,12 +231,12 @@ public sealed partial class PrunedIrProtocol
         );
     }
 
-    public object CommitIr(SqliteStore store, string aiJson, string mapJson, bool allowPartial = false)
+    public CommitIrReport CommitIr(SqliteStore store, string aiJson, string mapJson, bool allowPartial = false)
     {
-        var aiDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(aiJson, JsonOpts)
+        string cleanAiJson = StripMarkdownCodeFence(aiJson);
+        var aiDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(cleanAiJson, JsonOpts)
             ?? throw new InvalidOperationException("Failed to parse AI JSON object.");
-        var mapDict = JsonSerializer.Deserialize<Dictionary<string, PrunedIrEntryMeta>>(mapJson, JsonOpts)
-            ?? throw new InvalidOperationException("Failed to parse ID map JSON.");
+        var mapDict = ParseIdMap(mapJson);
 
         var validCommits = new List<AgentCommitItem>();
         var linterIssues = new List<IrLinterIssue>();
@@ -279,16 +290,15 @@ public sealed partial class PrunedIrProtocol
             ? store.CommitTranslations(validCommits, strict: true)
             : new CommitReport(0, 0, 0, []);
 
-        return new
-        {
-            ok = linterIssues.Count == 0 && storeReport.RejectedCount == 0,
-            acceptedCount = storeReport.AcceptedCount,
-            propagatedOccurrences = storeReport.PropagatedOccurrences,
-            linterRejectedCount = linterIssues.Count,
-            linterRejections = linterIssues,
-            storeRejectedCount = storeReport.RejectedCount,
-            storeRejections = storeReport.Rejections
-        };
+        return new CommitIrReport(
+            Ok: linterIssues.Count == 0 && storeReport.RejectedCount == 0,
+            AcceptedCount: storeReport.AcceptedCount,
+            PropagatedOccurrences: storeReport.PropagatedOccurrences,
+            LinterRejectedCount: linterIssues.Count,
+            LinterRejections: linterIssues,
+            StoreRejectedCount: storeReport.RejectedCount,
+            StoreRejections: storeReport.Rejections
+        );
     }
 
     public static string? LintTranslation(string original, string translation, string commandKind)
@@ -368,4 +378,43 @@ public sealed partial class PrunedIrProtocol
     }
 
     private static string Indent(int level) => level <= 0 ? string.Empty : new string(' ', level * 2);
+
+    private static string StripMarkdownCodeFence(string raw)
+    {
+        string trimmed = (raw ?? string.Empty).Trim();
+        if (!trimmed.StartsWith("```", StringComparison.Ordinal))
+            return trimmed;
+
+        int firstNewline = trimmed.IndexOf('\n');
+        if (firstNewline < 0)
+            return trimmed;
+
+        string body = trimmed[(firstNewline + 1)..];
+        int lastFence = body.LastIndexOf("```", StringComparison.Ordinal);
+        if (lastFence >= 0)
+            body = body[..lastFence];
+
+        return body.Trim();
+    }
+
+    private static Dictionary<string, PrunedIrEntryMeta> ParseIdMap(string mapJson)
+    {
+        string cleanMap = StripMarkdownCodeFence(mapJson);
+        using var doc = JsonDocument.Parse(cleanMap);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("Failed to parse ID map JSON.");
+
+        foreach (var prop in doc.RootElement.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, "idMap", StringComparison.OrdinalIgnoreCase)
+                && prop.Value.ValueKind == JsonValueKind.Object)
+            {
+                return prop.Value.Deserialize<Dictionary<string, PrunedIrEntryMeta>>(JsonOpts)
+                    ?? throw new InvalidOperationException("Failed to parse nested idMap JSON.");
+            }
+        }
+
+        return doc.RootElement.Deserialize<Dictionary<string, PrunedIrEntryMeta>>(JsonOpts)
+            ?? throw new InvalidOperationException("Failed to parse ID map JSON.");
+    }
 }
