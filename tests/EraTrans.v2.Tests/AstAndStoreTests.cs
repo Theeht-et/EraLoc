@@ -322,7 +322,7 @@ public sealed class AstAndStoreTests
 
             // 3. tools/list
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
-            Assert.Equal(13, listResp["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(11, listResp["result"]!["tools"]!.AsArray().Count);
 
             // 4. eratrans_init
             string callInit = JsonSerializer.Serialize(new
@@ -333,7 +333,8 @@ public sealed class AstAndStoreTests
                 @params = new { name = "eratrans_init", arguments = new { gameDir = root, dbPath } }
             });
             var rInit = JsonNode.Parse(server.ProcessLine(callInit)!)!;
-            Assert.False(rInit["result"]!["isError"]!.GetValue<bool>());
+            var initPayload = JsonNode.Parse(rInit["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.True(initPayload["ok"]!.GetValue<bool>());
 
             // 5. eratrans_stats
             string callStats = JsonSerializer.Serialize(new
@@ -347,20 +348,20 @@ public sealed class AstAndStoreTests
             var statsPayload = JsonNode.Parse(rStats["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.Equal(2, statsPayload["stats"]!["PendingUnique"]!.GetValue<int>());
 
-            // 6. eratrans_next
+            // 6. eratrans_next_ir
             string callNext = JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0",
                 id = 5,
                 method = "tools/call",
-                @params = new { name = "eratrans_next", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
+                @params = new { name = "eratrans_next_ir", arguments = new { dbPath, tier = "L1_CoreSkeleton" } }
             });
             var rNext = JsonNode.Parse(server.ProcessLine(callNext)!)!;
             var nextPayload = JsonNode.Parse(rNext["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
-            var items = nextPayload["chunk"]!["Items"]!.AsArray();
-            string erbHash = items.First(i => i!["Original"]!.GetValue<string>().Contains("冒険"))!["Hash"]!.GetValue<string>();
+            var idMap = nextPayload["payload"]!["IdMap"]!.AsObject();
+            string csvId = idMap.First(kv => kv.Value!["Original"]!.GetValue<string>() == "体力").Key;
 
-            // 7. eratrans_commit
+            // 7. eratrans_commit_ir
             string callCommit = JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0",
@@ -368,18 +369,19 @@ public sealed class AstAndStoreTests
                 method = "tools/call",
                 @params = new
                 {
-                    name = "eratrans_commit",
+                    name = "eratrans_commit_ir",
                     arguments = new
                     {
                         dbPath,
-                        items = new[] { new { hash = erbHash, translation = "%CALLNAME:MASTER%的冒险开始了" } }
+                        translations = new Dictionary<string, string> { [csvId] = "体力值" },
+                        idMap
                     }
                 }
             });
             var rCommit = JsonNode.Parse(server.ProcessLine(callCommit)!)!;
             var commitPayload = JsonNode.Parse(rCommit["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             Assert.True(commitPayload["ok"]!.GetValue<bool>());
-            Assert.Equal(1, commitPayload["report"]!["AcceptedCount"]!.GetValue<int>());
+            Assert.Equal(1, commitPayload["acceptedCount"]!.GetValue<int>());
 
             // 8. eratrans_export
             string callExport = JsonSerializer.Serialize(new

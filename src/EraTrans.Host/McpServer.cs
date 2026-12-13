@@ -111,8 +111,6 @@ public sealed class McpServer
             {
                 "eratrans_init" => CallInit(args),
                 "eratrans_stats" => CallStats(args),
-                "eratrans_next" => CallNext(args),
-                "eratrans_commit" => CallCommit(args),
                 "eratrans_next_ir" => CallNextIr(args),
                 "eratrans_commit_ir" => CallCommitIr(args),
                 "eratrans_export" => CallExport(args),
@@ -176,37 +174,6 @@ public sealed class McpServer
         return new { ok = true, dbPath, stats = store.GetStats() };
     }
 
-    private object CallNext(JsonObject args)
-    {
-        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
-        string? tierStr = args["tier"]?.GetValue<string>();
-        var tier = Enum.TryParse<TranslationTier>(tierStr, true, out var parsed)
-            ? parsed
-            : TranslationTier.L1_CoreSkeleton;
-        int maxChars = args["maxChars"]?.GetValue<int>() ?? 6000;
-        int maxEntries = args["maxEntries"]?.GetValue<int>() ?? 80;
-        bool? csvOnly = args["csvOnly"] is JsonValue csvVal && csvVal.TryGetValue<bool>(out bool csvFlag)
-            ? csvFlag
-            : null;
-
-        using var store = new SqliteStore(dbPath);
-        var chunk = store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly);
-        return new { ok = true, chunk };
-    }
-
-    private object CallCommit(JsonObject args)
-    {
-        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
-        bool strict = args["strict"]?.GetValue<bool>() ?? true;
-        var itemsNode = args["items"]
-            ?? throw new ArgumentException("Missing required argument: items");
-        var items = JsonSerializer.Deserialize<List<AgentCommitItem>>(itemsNode.ToJsonString(), PrettyJson) ?? [];
-
-        using var store = new SqliteStore(dbPath);
-        var report = store.CommitTranslations(items, strict);
-        return new { ok = report.RejectedCount == 0, report };
-    }
-
     private object CallNextIr(JsonObject args)
     {
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
@@ -218,36 +185,36 @@ public sealed class McpServer
         int maxEntries = args["maxEntries"]?.GetValue<int>() ?? 80;
 
         using var store = new SqliteStore(dbPath);
-        var payload = new PrunedIrProtocol().BuildNextIr(store, tier, maxChars, maxEntries);
+        var proto = new PrunedIrProtocol();
+        var payload = proto.BuildNextIr(store, tier, maxChars, maxEntries);
         return new { ok = true, payload };
     }
 
     private object CallCommitIr(JsonObject args)
     {
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
-        var translationsNode = args["translations"] ?? args["aiJson"]
+        var translationsNode = args["translations"]
             ?? throw new ArgumentException("Missing required argument: translations");
-        var idMapNode = args["idMap"] ?? args["mapJson"]
+        var idMapNode = args["idMap"]
             ?? throw new ArgumentException("Missing required argument: idMap");
+        bool allowPartial = args["allowPartial"]?.GetValue<bool>() ?? false;
 
-        string aiJson = translationsNode is JsonValue tv && tv.TryGetValue<string>(out string? trStr)
-            ? trStr
+        string aiJson = translationsNode is JsonValue tv && tv.TryGetValue<string>(out var aiStr)
+            ? aiStr
             : translationsNode.ToJsonString();
-        string mapJson = idMapNode is JsonValue mv && mv.TryGetValue<string>(out string? mapStr)
+        string mapJson = idMapNode is JsonValue mv && mv.TryGetValue<string>(out var mapStr)
             ? mapStr
             : idMapNode.ToJsonString();
 
-        bool allowPartial = args["allowPartial"]?.GetValue<bool>() ?? false;
-
         using var store = new SqliteStore(dbPath);
-        return new PrunedIrProtocol().CommitIr(store, aiJson, mapJson, allowPartial);
+        var proto = new PrunedIrProtocol();
+        return proto.CommitIr(store, aiJson, mapJson, allowPartial);
     }
 
     private object CallExport(JsonObject args)
     {
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
         string outPath = args["outPath"]?.GetValue<string>() ?? "overlay.json";
-
         using var store = new SqliteStore(dbPath);
         int exported = store.ExportOverlayPack(outPath);
         return new { ok = true, dbPath, outPath, exported };
@@ -426,52 +393,6 @@ public sealed class McpServer
         },
         new
         {
-            name = "eratrans_next",
-            description = "Fetch the next pending translation chunk for a tier with folded branch_path context and CSV semantics.",
-            inputSchema = new
-            {
-                type = "object",
-                properties = new
-                {
-                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
-                    tier = new { type = "string", description = "TranslationTier (L1_CoreSkeleton, L2_ReachableGameplay, L3_BulkContentAndKojo)." },
-                    maxChars = new { type = "integer", description = "Maximum Japanese characters per chunk (default 6000)." },
-                    maxEntries = new { type = "integer", description = "Maximum unique entries per chunk (default 80)." },
-                    csvOnly = new { type = "boolean", description = "Optional filter: true for CSV glossary entries only, false for ERB script entries only, omit for both." }
-                }
-            }
-        },
-        new
-        {
-            name = "eratrans_commit",
-            description = "Commit translated [{hash, translation}] items into SQLite with strict placeholder validation and automatic global propagation.",
-            inputSchema = new
-            {
-                type = "object",
-                properties = new
-                {
-                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
-                    strict = new { type = "boolean", description = "Validate placeholder signatures (%...%, {...}, \\@...@\\) before accepting (default true)." },
-                    items = new
-                    {
-                        type = "array",
-                        items = new
-                        {
-                            type = "object",
-                            properties = new
-                            {
-                                hash = new { type = "string" },
-                                translation = new { type = "string" }
-                            },
-                            required = new[] { "hash", "translation" }
-                        }
-                    }
-                },
-                required = new[] { "items" }
-            }
-        },
-        new
-        {
             name = "eratrans_next_ir",
             description = "Fetch the next pending translation chunk in token-saving Pruned-IR format (2-char alphanumeric IDs e.g. 2A/B9, branch diff, inline [CONCAT_GROUP], mini-glossary) along with IdMap.",
             inputSchema = new
@@ -489,14 +410,14 @@ public sealed class McpServer
         new
         {
             name = "eratrans_commit_ir",
-            description = "Commit Pruned-IR translations ({S001: \"...\"}) using the IdMap returned by eratrans_next_ir, running Emuera Linter (placeholders, \\@...\\@ balance, HTML_PRINT attributes) before SQLite strict commit.",
+            description = "Commit Pruned-IR translations ({\"2A\": \"...\"}) using the IdMap returned by eratrans_next_ir, running Emuera Linter (placeholders, \\@...\\@ balance, HTML_PRINT attributes) before SQLite strict commit.",
             inputSchema = new
             {
                 type = "object",
                 properties = new
                 {
                     dbPath = new { type = "string", description = "Optional path to eratrans.db." },
-                    translations = new { type = "object", description = "JSON object (or JSON string) mapping short IDs like S001 to translated strings." },
+                    translations = new { type = "object", description = "JSON object (or JSON string) mapping 2-char alphanumeric IDs like 2A or B9 to translated strings." },
                     idMap = new { type = "object", description = "IdMap object (or JSON string) returned by eratrans_next_ir." },
                     allowPartial = new { type = "boolean", description = "Optional. Skip missing ID errors for partial commits (already-translated IDs are always skipped automatically)." }
                 },
@@ -520,17 +441,17 @@ public sealed class McpServer
         new
         {
             name = "eratrans_apply",
-            description = "Compatibility mode: non-destructively copy gameDir to outDir, write translated ERB/GameBase entries back, and preserve CSV identifiers.",
+            description = "Write translated entries back to a new output directory using exact UTF-8 byte spans while preserving CSV identifiers by default, and optionally run EmueraVerifier baseline diff.",
             inputSchema = new
             {
                 type = "object",
                 properties = new
                 {
-                    gameDir = new { type = "string", description = "Source ERA game directory (never modified)." },
-                    outDir = new { type = "string", description = "Target output directory for the patched game copy." },
+                    gameDir = new { type = "string", description = "Original source game directory." },
+                    outDir = new { type = "string", description = "Target output directory (must differ from gameDir)." },
                     dbPath = new { type = "string", description = "Optional path to eratrans.db." },
-                    preserveCsvIdentifiers = new { type = "boolean", description = "Preserve CSV identifier tables (default true)." },
-                    verify = new { type = "boolean", description = "Run headless EmueraVerifier after apply (default false)." }
+                    preserveCsvIdentifiers = new { type = "boolean", description = "Keep CSV identifiers (Abl/Talent/etc.) intact to prevent script breaks (default true)." },
+                    verify = new { type = "boolean", description = "Run headless EmueraVerifier baseline diff on outDir against gameDir after write-back (default false)." }
                 },
                 required = new[] { "gameDir", "outDir" }
             }
@@ -538,14 +459,14 @@ public sealed class McpServer
         new
         {
             name = "eratrans_verify",
-            description = "Run headless EmueraAnalyzer verification on a game directory (optionally comparing against baselineDir).",
+            description = "Run headless EmueraAnalyzer verification on a game directory, optionally diffing against an original baseline directory to detect newly introduced Level 2/3 errors.",
             inputSchema = new
             {
                 type = "object",
                 properties = new
                 {
-                    gameDir = new { type = "string", description = "Game directory to verify." },
-                    baselineDir = new { type = "string", description = "Optional original game directory for baseline diff." }
+                    gameDir = new { type = "string", description = "Target game directory to verify." },
+                    baselineDir = new { type = "string", description = "Optional original unpatched game directory for baseline diffing." }
                 },
                 required = new[] { "gameDir" }
             }
@@ -553,30 +474,30 @@ public sealed class McpServer
         new
         {
             name = "eratrans_lint",
-            description = "Run static format integrity (unclosed %, {, \\@, raw newlines) and command-aware East Asian display width lint (PRINTC overflow) on translated entries.",
-            inputSchema = new
-            {
-                type = "object",
-                properties = new
-                {
-                    dbPath = new { type = "string", description = "SQLite DB path." },
-                    maxPrintCWidth = new { type = "integer", description = "Max static display width for fixed-column PRINTC commands (default 28)." },
-                    limit = new { type = "integer", description = "Max issues returned (default 200)." }
-                }
-            }
-        },
-        new
-        {
-            name = "eratrans_glossary_list",
-            description = "List extracted CSV & custom glossary terms from SQLite (optionally filtered by table or translated status).",
+            description = "Run static translation linter (placeholder parity, \\@...\\@ balance, HTML_PRINT attributes, PRINTC half-width limits, glossary consistency) across translated entries in SQLite.",
             inputSchema = new
             {
                 type = "object",
                 properties = new
                 {
                     dbPath = new { type = "string", description = "Optional path to eratrans.db." },
-                    table = new { type = "string", description = "Optional CSV table filter (e.g. ABL, TALENT, CHARA)." },
-                    onlyTranslated = new { type = "boolean", description = "Return only entries with non-empty translations." },
+                    maxPrintCWidth = new { type = "integer", description = "Max half-width char width for PRINTC/PRINTLC/PRINTBUTTONC entries (default 28)." },
+                    limit = new { type = "integer", description = "Maximum lint issues to return (default 200)." }
+                }
+            }
+        },
+        new
+        {
+            name = "eratrans_glossary_list",
+            description = "List extracted CSV glossary terms (ABL, TALENT, TRAIN, ITEM, CHARA, etc.) from SQLite.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eratrans.db." },
+                    table = new { type = "string", description = "Optional table filter (e.g. ABL, TALENT, CHARA)." },
+                    onlyTranslated = new { type = "boolean", description = "Only return terms that already have translations." },
                     limit = new { type = "integer", description = "Maximum entries to return (default 200)." }
                 }
             }
@@ -584,7 +505,7 @@ public sealed class McpServer
         new
         {
             name = "eratrans_glossary_upsert",
-            description = "Add or update glossary terminology entries [{table, original, translation, verified}] for consistent AI translation hints.",
+            description = "Insert or update verified glossary terms in SQLite.",
             inputSchema = new
             {
                 type = "object",

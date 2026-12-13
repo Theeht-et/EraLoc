@@ -78,8 +78,11 @@ public sealed partial class PrunedIrProtocol
     {
         var chunk = store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: true)
             ?? store.GetNextWorkChunk(tier, maxChars, maxEntries, csvOnly: false);
-        if (chunk is null) return null;
+        return chunk is null ? null : BuildIrFromChunk(chunk);
+    }
 
+    public PrunedIrPayload BuildIrFromChunk(AgentWorkChunk chunk)
+    {
         string legacyJson = JsonSerializer.Serialize(new { ok = true, chunk }, JsonOpts);
         var sb = new StringBuilder();
 
@@ -341,6 +344,59 @@ public sealed partial class PrunedIrProtocol
         var firstError = TranslationLinter.ValidateCommit(original, translation, commandKind)
             .FirstOrDefault(i => i.Severity == LintSeverity.Error);
         return firstError is null ? null : $"{firstError.Code}: {firstError.Message}";
+    }
+
+    public static List<(string Id, AgentCommitItem Commit)> ParseIdTranslations(
+        string rawResponse,
+        IReadOnlyDictionary<string, PrunedIrEntryMeta> idMap)
+    {
+        if (string.IsNullOrWhiteSpace(rawResponse) || idMap.Count == 0)
+            return [];
+
+        string cleaned = StripMarkdownCodeFence(rawResponse).Trim();
+        int objStart = cleaned.IndexOf('{');
+        int objEnd = cleaned.LastIndexOf('}');
+        if (objStart < 0 || objEnd <= objStart)
+            return [];
+
+        string jsonObj = cleaned[objStart..(objEnd + 1)];
+        Dictionary<string, JsonElement>? rawDict;
+        try
+        {
+            rawDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(jsonObj, JsonOpts);
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+
+        if (rawDict is null || rawDict.Count == 0)
+            return [];
+
+        var ciIdMap = new Dictionary<string, (string CanonicalId, PrunedIrEntryMeta Meta)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (sid, meta) in idMap)
+        {
+            ciIdMap[sid] = (sid, meta);
+        }
+
+        var dedupByHash = new Dictionary<string, (string Id, AgentCommitItem Commit)>(StringComparer.Ordinal);
+        foreach (var (key, valEl) in rawDict)
+        {
+            if (!ciIdMap.TryGetValue(key.Trim(), out var target))
+                continue;
+            if (valEl.ValueKind == JsonValueKind.Null || valEl.ValueKind == JsonValueKind.Undefined)
+                continue;
+
+            string translation = valEl.ValueKind == JsonValueKind.String
+                ? valEl.GetString() ?? ""
+                : valEl.ToString();
+
+            dedupByHash[target.Meta.Hash] = (
+                target.CanonicalId,
+                new AgentCommitItem(target.Meta.Hash, translation, TextStage.Translated));
+        }
+
+        return [.. dedupByHash.Values];
     }
 
 

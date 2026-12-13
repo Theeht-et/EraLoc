@@ -119,30 +119,32 @@ public sealed class Utf16AndBatchTranslatorTests
             store.SaveExtraction(bundle);
             store.UpsertGlossaryEntries([new GlossaryEntry("ABL", "体力", "体力值", Verified: true)]);
 
-            var chunk = store.GetNextWorkChunk(TranslationTier.L1_CoreSkeleton)!;
-            var hpItem = chunk.Items.Single(i => i.Original.Contains("%CALLNAME:MASTER%"));
-            var startItem = chunk.Items.Single(i => i.Original == "ニューゲーム開始");
-
+            string? hpId = null;
             var llm = new ScriptedLlmClient((_, userPrompt, callIdx) =>
             {
                 if (callIdx == 1)
                 {
-                    Assert.Contains("体力值", userPrompt);
+                    Assert.Contains("[GLOSSARY]", userPrompt);
+                    Assert.Contains("体力=体力值", userPrompt);
+                    var entries = ExtractIrEntries(userPrompt);
+                    hpId = entries.Single(e => e.Original.Contains("%CALLNAME:MASTER%")).Id;
+                    string startId = entries.Single(e => e.Original == "ニューゲーム開始").Id;
+
                     // Intentionally drop %CALLNAME:MASTER% on hpItem to trigger automatic repair retry
-                    var firstPass = new[]
+                    var firstPass = new Dictionary<string, string>
                     {
-                        new { hash = hpItem.Hash, translation = "主人的体力值恢复了" },
-                        new { hash = startItem.Hash, translation = "开始新游戏" }
+                        [hpId] = "主人的体力值恢复了",
+                        [startId] = "开始新游戏"
                     };
                     return $"```json\n{JsonSerializer.Serialize(firstPass)}\n```";
                 }
 
-                // Second call is the automatic repair call
+                // Second call is the automatic repair call using short ID
                 Assert.Contains("Placeholder mismatch", userPrompt);
-                Assert.Contains(hpItem.Hash, userPrompt);
-                var repaired = new[]
+                Assert.Contains(hpId!, userPrompt);
+                var repaired = new Dictionary<string, string>
                 {
-                    new { hash = hpItem.Hash, translation = "%CALLNAME:MASTER%的体力值恢复了" }
+                    [hpId!] = "%CALLNAME:MASTER%的体力值恢复了"
                 };
                 return JsonSerializer.Serialize(repaired);
             });
@@ -193,28 +195,26 @@ public sealed class Utf16AndBatchTranslatorTests
             var progressPhases = new List<string>();
             var llm = new ScriptedLlmClient((_, userPrompt, callIdx) =>
             {
-                using var doc = JsonDocument.Parse(userPrompt);
-                var items = doc.RootElement.GetProperty("items");
+                var entries = ExtractIrEntries(userPrompt);
                 if (callIdx == 1)
                 {
-                    Assert.Equal("CSV/Abl.csv", doc.RootElement.GetProperty("relFile").GetString());
-                    string csvHash = items[0].GetProperty("hash").GetString()!;
-                    return JsonSerializer.Serialize(new[]
+                    Assert.Contains("CSV/Abl.csv", userPrompt);
+                    string csvId = entries.Single().Id;
+                    return JsonSerializer.Serialize(new Dictionary<string, string>
                     {
-                        new { hash = csvHash, translation = "体力值" }
+                        [csvId] = "体力值"
                     });
                 }
 
-                // Phase 2 ERB chunk must automatically receive the CSV translation as a GlossaryHint!
-                Assert.Equal("ERB/SYSTEM/MAIN.ERB", doc.RootElement.GetProperty("relFile").GetString());
-                var hints = doc.RootElement.GetProperty("glossaryHints");
-                Assert.True(hints.GetArrayLength() > 0);
-                Assert.Contains("体力值", hints.ToString());
+                // Phase 2 ERB chunk must automatically receive the CSV translation as a [GLOSSARY] hint!
+                Assert.Contains("ERB/SYSTEM/MAIN.ERB", userPrompt);
+                Assert.Contains("[GLOSSARY]", userPrompt);
+                Assert.Contains("体力=体力值", userPrompt);
 
-                string erbHash = items[0].GetProperty("hash").GetString()!;
-                return JsonSerializer.Serialize(new[]
+                string erbId = entries.Single().Id;
+                return JsonSerializer.Serialize(new Dictionary<string, string>
                 {
-                    new { hash = erbHash, translation = "%CALLNAME:MASTER%的体力值恢复了" }
+                    [erbId] = "%CALLNAME:MASTER%的体力值恢复了"
                 });
             });
 
@@ -257,20 +257,18 @@ public sealed class Utf16AndBatchTranslatorTests
             using var store = new SqliteStore(dbPath);
             store.SaveExtraction(bundle);
 
-            var seenHashes = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+            var seenOriginals = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
             var llm = new ScriptedLlmClient((_, userPrompt, _) =>
             {
                 Thread.Sleep(20);
-                using var doc = JsonDocument.Parse(userPrompt);
-                var items = doc.RootElement.GetProperty("items");
-                var outList = new List<object>();
-                foreach (var item in items.EnumerateArray())
+                var entries = ExtractIrEntries(userPrompt);
+                var outDict = new Dictionary<string, string>();
+                foreach (var (id, orig) in entries)
                 {
-                    string h = item.GetProperty("hash").GetString()!;
-                    seenHashes.AddOrUpdate(h, 1, (_, c) => c + 1);
-                    outList.Add(new { hash = h, translation = $"已译_{h[..6]}" });
+                    seenOriginals.AddOrUpdate(orig, 1, (_, c) => c + 1);
+                    outDict[id] = $"已译_{orig}";
                 }
-                return JsonSerializer.Serialize(outList);
+                return JsonSerializer.Serialize(outDict);
             });
 
             var translator = new BatchTranslator(store, llm);
@@ -284,8 +282,8 @@ public sealed class Utf16AndBatchTranslatorTests
             Assert.Equal(4, report.ChunksProcessed);
             Assert.Equal(4, report.AcceptedCount);
             Assert.False(report.StoppedDueToZeroProgress);
-            Assert.Equal(4, seenHashes.Count);
-            Assert.All(seenHashes.Values, count => Assert.Equal(1, count));
+            Assert.Equal(4, seenOriginals.Count);
+            Assert.All(seenOriginals.Values, count => Assert.Equal(1, count));
         }
         finally
         {
@@ -365,5 +363,35 @@ public sealed class Utf16AndBatchTranslatorTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static List<(string Id, string Original)> ExtractIrEntries(string irPrompt)
+    {
+        var result = new List<(string, string)>();
+        foreach (string rawLine in irPrompt.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (!line.StartsWith('[') || line.StartsWith("[GLOSSARY]", StringComparison.Ordinal)
+                || line.StartsWith("[FUNC]", StringComparison.Ordinal)
+                || line.StartsWith("[CONCAT_GROUP]", StringComparison.Ordinal)
+                || line.StartsWith("[/CONCAT_GROUP]", StringComparison.Ordinal)
+                || line.StartsWith("[=]", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            int closeIdx = line.IndexOf(']');
+            if (closeIdx <= 1) continue;
+            string id = line[1..closeIdx];
+            string rest = line[(closeIdx + 1)..];
+            while (rest.StartsWith('['))
+            {
+                int nextClose = rest.IndexOf(']');
+                if (nextClose < 0) break;
+                rest = rest[(nextClose + 1)..];
+            }
+            result.Add((id, rest.TrimStart()));
+        }
+        return result;
     }
 }

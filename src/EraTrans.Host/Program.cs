@@ -39,12 +39,6 @@ public static class Program
             {
                 "init" => RunInit(GetArg("--game"), GetArg("--db") ?? "eratrans.db"),
                 "stats" => RunStats(GetArg("--db") ?? "eratrans.db"),
-                "next" => RunNext(
-                    GetArg("--db") ?? "eratrans.db",
-                    GetArg("--tier"),
-                    int.TryParse(GetArg("--max-chars"), out int mc) ? mc : 6000,
-                    int.TryParse(GetArg("--max-entries"), out int me) ? me : 80),
-                "commit" => RunCommit(GetArg("--db") ?? "eratrans.db"),
                 "next-ir" => RunNextIr(
                     GetArg("--db") ?? "eratrans.db",
                     GetArg("--tier"),
@@ -136,18 +130,6 @@ public static class Program
         return 0;
     }
 
-    private static int RunNext(string dbPath, string? tierArg, int maxChars, int maxEntries)
-    {
-        var tier = Enum.TryParse<TranslationTier>(tierArg, true, out var parsed)
-            ? parsed
-            : TranslationTier.L1_CoreSkeleton;
-
-        using var store = new SqliteStore(dbPath);
-        var chunk = store.GetNextWorkChunk(tier, maxChars, maxEntries);
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, chunk }, JsonOpts));
-        return 0;
-    }
-
     private static int RunNextIr(string dbPath, string? tierArg, int maxChars, int maxEntries, string? mapOut)
     {
         var tier = Enum.TryParse<TranslationTier>(tierArg, true, out var parsed)
@@ -186,16 +168,6 @@ public static class Program
         return result.Ok ? 0 : 2;
     }
 
-    private static int RunCommit(string dbPath)
-    {
-        string stdin = Console.In.ReadToEnd();
-        var items = JsonSerializer.Deserialize<List<AgentCommitItem>>(stdin, JsonOpts) ?? [];
-        using var store = new SqliteStore(dbPath);
-        var report = store.CommitTranslations(items, strict: true);
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.RejectedCount == 0, report }, JsonOpts));
-        return report.RejectedCount == 0 ? 0 : 2;
-    }
-
     private static int RunTranslate(
         string dbPath,
         string? tierArg,
@@ -213,14 +185,15 @@ public static class Program
             ? parsed
             : TranslationTier.L1_CoreSkeleton;
 
-        if (!dryRun && string.IsNullOrWhiteSpace(apiKey))
+        if (!dryRun && string.IsNullOrWhiteSpace(apiKey) && apiBase.Contains("openai.com", StringComparison.OrdinalIgnoreCase))
         {
-            return Fail("Missing API key (--api-key or ERATRANS_API_KEY / OPENAI_API_KEY)");
+            return Fail("Missing API key. Pass --api-key <key> or set ERATRANS_API_KEY / OPENAI_API_KEY (or use --dry-run).");
         }
 
         using var store = new SqliteStore(dbPath);
-        using var llmClient = dryRun ? null : new OpenAiCompatibleLlmClient(apiBase, apiKey!, model);
-        var translator = new BatchTranslator(store, llmClient);
+        using var llm = dryRun ? null : new OpenAiCompatibleLlmClient(apiBase, apiKey ?? "", model);
+        var translator = new BatchTranslator(store, llm);
+
         var options = new BatchTranslateOptions(
             Tier: tier,
             MaxChars: maxChars,
@@ -228,7 +201,8 @@ public static class Program
             MaxChunks: maxChunks,
             Concurrency: concurrency,
             CsvFirst: csvFirst,
-            DryRun: dryRun);
+            DryRun: dryRun
+        );
 
         var progressLock = new object();
         var report = translator.RunAsync(options, p =>
@@ -407,8 +381,6 @@ public static class Program
             Commands:
               init      --game <dir> --db <path>     Analyze call graph & extract deduplicated SQLite DB
               stats     --db <path>                  Show L0-L3 translation progress statistics
-              next      --db <path> [--tier L1_...]  Fetch next chunk with folded branch_path context
-              commit    --db <path>                  Read [{hash, translation}] from stdin & auto-propagate
               next-ir   --db <path> [--tier L1_...] [--map-out <file>]  Fetch Pruned-IR chunk for AI
               commit-ir --db <path> --map <idmap.json|next-ir.json> [--in <tr.json>] [--allow-partial] Commit minimal {"id":"trans"} JSON
               translate --db <path> [--tier L1_...]  Run automated LLM batch translation with CSV-first glossary & retry

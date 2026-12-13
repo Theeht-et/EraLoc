@@ -41,11 +41,9 @@ Work through tiers in priority order:
 
 For each chunk:
 1. Call `eratrans_next_ir` with `{"tier": "<Tier>", "maxChars": 12000, "maxEntries": 80}`.
-2. Translate every `[N]` item into natural target-language prose while honoring `[GLOSSARY]` hints and branch context (`IF`/`CASE`).
-3. Commit via `eratrans_commit_ir` (both `commit-ir` and `commit` share the unified `TranslationLinter.ValidateCommit` gate).
+2. Translate every `[2A]` / `[B9]` short-ID item into natural target-language prose while honoring `[GLOSSARY]` hints and branch context (`IF`/`CASE`).
+3. Commit via `eratrans_commit_ir` (which runs the unified `TranslationLinter.ValidateCommit` gate).
 4. If any item is rejected, inspect the returned `Reason`, `RelFile`, `FuncName`, `LineNo`, and `Hint`, fix the rejected IDs, and re-commit with the same `idMap` (already-accepted items are skipped automatically).
-
-*(Legacy `eratrans_next` / `eratrans_commit` with explicit `hash` remain available when updating individual hashes directly.)*
 
 ### Strict Rules (Never Violate)
 - **Preserve all placeholders verbatim**: `%...%` (e.g. `%CALLNAME:TARGET%`, `%TOSTR(LOCAL)%`), `{...}` (e.g. `{LOCAL}`, `{0}`), and `\@...\@` inline conditionals. Never translate variable names, alter delimiter counts, or invent new placeholders.

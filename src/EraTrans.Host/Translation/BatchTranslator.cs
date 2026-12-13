@@ -275,12 +275,14 @@ public sealed class BatchTranslator
                         _storeLock.Release();
                     }
 
+                    var irProtocol = new PrunedIrProtocol();
+                    var irPayload = irProtocol.BuildIrFromChunk(chunk);
                     string sysPrompt = BuildSystemPrompt();
-                    string userPrompt = BuildUserPrompt(chunk);
+                    string userPrompt = irPayload.IrPrompt;
                     string rawResponse = await _llm.CompleteAsync(sysPrompt, userPrompt, phaseCts.Token).ConfigureAwait(false);
 
-                    var validHashes = chunk.Items.Select(i => i.Hash).ToHashSet(StringComparer.Ordinal);
-                    var parsedItems = ParseCommitItems(rawResponse, validHashes);
+                    var parsedWithIds = PrunedIrProtocol.ParseIdTranslations(rawResponse, irPayload.IdMap);
+                    var parsedItems = parsedWithIds.Select(x => x.Commit).ToList();
 
                     int chunkAccepted = 0;
                     int chunkRetried = 0;
@@ -315,11 +317,22 @@ public sealed class BatchTranslator
                         if (commitReport.RejectedCount > 0)
                         {
                             chunkRetried = commitReport.RejectedCount;
-                            var itemByHash = chunk.Items.ToDictionary(i => i.Hash, StringComparer.Ordinal);
-                            var retryUserPrompt = BuildRepairPrompt(commitReport.Rejections, itemByHash, parsedItems);
+                            var idByHash = new Dictionary<string, string>(StringComparer.Ordinal);
+                            foreach (var (sid, meta) in irPayload.IdMap)
+                                idByHash[meta.Hash] = sid;
+
+                            var rejectedIdMap = new Dictionary<string, PrunedIrEntryMeta>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var r in commitReport.Rejections)
+                            {
+                                if (idByHash.TryGetValue(r.Hash, out var sid) && irPayload.IdMap.TryGetValue(sid, out var meta))
+                                    rejectedIdMap[sid] = meta;
+                            }
+
+                            var retryUserPrompt = BuildRepairPrompt(commitReport.Rejections, irPayload.IdMap, idByHash, parsedItems);
                             string repairResponse = await _llm.CompleteAsync(sysPrompt, retryUserPrompt, phaseCts.Token).ConfigureAwait(false);
 
-                            var repairedItems = ParseCommitItems(repairResponse, rejectedSet);
+                            var repairedWithIds = PrunedIrProtocol.ParseIdTranslations(repairResponse, rejectedIdMap);
+                            var repairedItems = repairedWithIds.Select(x => x.Commit).ToList();
                             if (repairedItems.Count > 0)
                             {
                                 CommitReport repairReport;
@@ -369,31 +382,35 @@ public sealed class BatchTranslator
                         chunksProcessed++;
                         itemsAttempted += chunk.Items.Count;
                         acceptedTotal += chunkAccepted;
-                        rejectedTotal += chunkUnresolvedRejected;
                         retriedTotal += chunkRetried;
                         repairedTotal += chunkRepaired;
+                        rejectedTotal += chunkUnresolvedRejected;
                         propagatedTotal += chunkPropagated;
-                        if (csvOnly == true) csvGlossaryAccepted += chunkAccepted;
 
-                        sampleSys ??= sysPrompt;
-                        sampleUser ??= userPrompt;
-                        warnings.AddRange(chunkWarnings);
+                        foreach (var w in chunkWarnings)
+                            warnings.Add(w);
 
-                        // Committed items are no longer pending in DB; keep unaccepted hashes excluded for this run
-                        foreach (string h in committedHashes)
-                            excludedHashes.Remove(h);
+                        // Allow un-committed items to be claimed again if another worker retries
+                        foreach (var item in chunk.Items)
+                        {
+                            if (!committedHashes.Contains(item.Hash))
+                                excludedHashes.Remove(item.Hash);
+                        }
+
+                        if (csvOnly == true)
+                        {
+                            csvGlossaryAccepted += chunkAccepted;
+                        }
 
                         if (chunkAccepted == 0)
                         {
                             stoppedZeroProgress = true;
-                            warnings.Add($"Stopped at chunk {chunk.ChunkId}: 0 items accepted (zero-progress guard).");
+                            warnings.Add($"Zero-progress guard triggered on chunk {chunk.ChunkId} ({chunk.RelFile}): aborting batch to prevent infinite loop.");
                             phaseCts.Cancel();
                         }
-
-                        if (onProgress is not null)
+                        else if (onProgress is not null)
                         {
-                            int pendingRemaining = _store.GetStats().Tiers
-                                .FirstOrDefault(t => t.Tier == options.Tier)?.Pending ?? 0;
+                            var stats = _store.GetStats();
                             progressUpdate = new BatchProgressUpdate(
                                 Phase: phaseName,
                                 ChunksProcessed: chunksProcessed,
@@ -401,7 +418,7 @@ public sealed class BatchTranslator
                                 ChunkAttempted: chunk.Items.Count,
                                 ChunkRepaired: chunkRepaired,
                                 TotalAccepted: acceptedTotal,
-                                TotalPendingRemaining: pendingRemaining,
+                                TotalPendingRemaining: stats.PendingUnique,
                                 Elapsed: sw.Elapsed,
                                 RelFile: chunk.RelFile
                             );
@@ -413,33 +430,36 @@ public sealed class BatchTranslator
                     }
 
                     if (progressUpdate is not null)
-                        onProgress?.Invoke(progressUpdate);
+                    {
+                        onProgress!(progressUpdate);
+                    }
                 }
             }
 
-            var workers = Enumerable.Range(0, concurrency).Select(_ => Task.Run(WorkerAsync, phaseCts.Token)).ToArray();
+            var workers = Enumerable.Range(0, concurrency).Select(_ => WorkerAsync()).ToArray();
             try
             {
                 await Task.WhenAll(workers).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppedZeroProgress && !ct.IsCancellationRequested)
             {
-                // Expected when zero-progress guard cancels sibling workers
+                // Graceful stop triggered by zero-progress guard
             }
         }
 
         if (options.CsvFirst)
         {
             await RunPhaseAsync(TranslationTier.L1_CoreSkeleton, "CSV-Glossary", csvOnly: true).ConfigureAwait(false);
-            if (!stoppedZeroProgress && options.Tier != TranslationTier.L1_CoreSkeleton)
+            if (!stoppedZeroProgress && (options.MaxChunks <= 0 || chunksProcessed < options.MaxChunks) &&
+                options.Tier != TranslationTier.L1_CoreSkeleton)
             {
                 await RunPhaseAsync(options.Tier, "CSV-Glossary", csvOnly: true).ConfigureAwait(false);
             }
         }
 
-        if (!stoppedZeroProgress)
+        if (!stoppedZeroProgress && (options.MaxChunks <= 0 || chunksProcessed < options.MaxChunks))
         {
-            await RunPhaseAsync(options.Tier, "ERB", csvOnly: options.CsvFirst ? false : null).ConfigureAwait(false);
+            await RunPhaseAsync(options.Tier, "ERB", csvOnly: null).ConfigureAwait(false);
         }
 
         return new BatchTranslateReport(
@@ -466,115 +486,54 @@ public sealed class BatchTranslator
     {
         return """
             You are an expert Japanese-to-Simplified-Chinese localization translator for Emuera (ERA) text games.
-            Translate each item's `original` text into natural, idiomatic Simplified Chinese while obeying these strict rules:
-            1. Output ONLY a valid JSON array of objects: [{"hash":"...","translation":"..."}]. Do not include markdown fences or any extra text.
+            The user prompt uses the compact Pruned-IR format:
+            - `[GLOSSARY] term=translation | ...`: established terminology; follow it consistently.
+            - `[FUNC] @name (file)` and `IF ...` / `CASE ...`: execution and branch context.
+            - `[CONCAT_GROUP] ... [/CONCAT_GROUP]`: inline fragments printed sequentially on the same line; keep them fluent together.
+            - `[2A]` / `[B9]` (2-char alphanumeric IDs, optionally followed by `[BTN]`, `[HTML]`, `[ALIGN_C]`, `[WIDTH:N]`): entries you MUST translate.
+            - `[=] ... -> (同[2A])`: already deduplicated reference; DO NOT output an entry for `[=]`.
+
+            Strict rules:
+            1. Output ONLY a valid JSON object mapping each 2-char ID to its Simplified Chinese translation, e.g. {"2A":"...","B9":"..."}. Do not include markdown fences or extra text.
             2. Preserve EVERY Emuera placeholder and formatting expression verbatim and in the exact same count/order:
                - `%...%` (e.g. %CALLNAME:MASTER%, %NAME:TARGET%, %"",10,LEFT%)
                - `{...}` (e.g. {LOCAL}, {ARG:0})
                - `\@...\@` ternary inline expressions (translate only the human-readable Japanese text inside if safe, NEVER alter `\@`, `?`, `#`, `\@` structure or condition expressions)
-            3. Follow the provided `glossaryHints` consistently whenever those terms appear.
-            4. Use `commandKind`, `csvField`, and `branchPath` as context for tone, gender/character state, and UI alignment.
-            5. Keep leading/trailing spaces or full-width alignment padding if the original clearly uses them for layout.
+            3. Keep leading/trailing spaces or full-width alignment padding if the original clearly uses them for layout.
             """;
     }
 
     public static string BuildUserPrompt(AgentWorkChunk chunk)
     {
-        var payload = new
-        {
-            chunkId = chunk.ChunkId,
-            relFile = chunk.RelFile,
-            funcName = chunk.FuncName,
-            blockLabel = chunk.BlockLabel,
-            tier = chunk.Tier.ToString(),
-            glossaryHints = chunk.GlossaryHints,
-            items = chunk.Items.Select(i => new
-            {
-                hash = i.Hash,
-                original = i.Original,
-                commandKind = i.CommandKind,
-                csvField = i.CsvField,
-                branchPath = i.BranchPath
-            })
-        };
-
-        return JsonSerializer.Serialize(payload, JsonOpts);
+        return new PrunedIrProtocol().BuildIrFromChunk(chunk).IrPrompt;
     }
 
     private static string BuildRepairPrompt(
         IReadOnlyList<CommitRejection> rejections,
-        Dictionary<string, AgentWorkItem> itemByHash,
+        IReadOnlyDictionary<string, PrunedIrEntryMeta> idMap,
+        IReadOnlyDictionary<string, string> idByHash,
         List<AgentCommitItem> previousCommits)
     {
         var prevByHash = previousCommits.ToDictionary(c => c.Hash, StringComparer.Ordinal);
-        var failed = rejections.Select(r => new
+        var failed = rejections.Select(r =>
         {
-            hash = r.Hash,
-            original = itemByHash.TryGetValue(r.Hash, out var orig) ? orig.Original : "",
-            previousTranslation = prevByHash.TryGetValue(r.Hash, out var prev) ? prev.Translation : "",
-            error = r.Reason
+            string sid = idByHash.TryGetValue(r.Hash, out var mappedId) ? mappedId : r.Hash;
+            string original = idMap.TryGetValue(sid, out var meta) ? meta.Original : "";
+            return new
+            {
+                id = sid,
+                original,
+                previousTranslation = prevByHash.TryGetValue(r.Hash, out var prev) ? prev.Translation : "",
+                error = r.Reason
+            };
         });
 
         var payload = new
         {
-            instruction = "Fix the rejected translations below so that every placeholder signature matches `original` exactly. Output ONLY a JSON array of [{\"hash\":\"...\",\"translation\":\"...\"}].",
+            instruction = "Fix the rejected translations below so that every placeholder signature matches `original` exactly. Output ONLY a JSON object mapping each 2-char ID to its fixed translation, e.g. {\"2A\":\"...\"}.",
             rejectedItems = failed
         };
 
         return JsonSerializer.Serialize(payload, JsonOpts);
-    }
-
-    public static List<AgentCommitItem> ParseCommitItems(string rawResponse, HashSet<string> allowedHashes)
-    {
-        if (string.IsNullOrWhiteSpace(rawResponse)) return [];
-
-        string cleaned = StripMarkdownFences(rawResponse).Trim();
-        int arrStart = cleaned.IndexOf('[');
-        int arrEnd = cleaned.LastIndexOf(']');
-        if (arrStart < 0 || arrEnd <= arrStart) return [];
-
-        string jsonArray = cleaned[arrStart..(arrEnd + 1)];
-        List<AgentCommitItem>? parsed;
-        try
-        {
-            parsed = JsonSerializer.Deserialize<List<AgentCommitItem>>(jsonArray, JsonOpts);
-        }
-        catch (JsonException)
-        {
-            return [];
-        }
-
-        if (parsed is null || parsed.Count == 0) return [];
-
-        var dedup = new Dictionary<string, AgentCommitItem>(StringComparer.Ordinal);
-        foreach (var item in parsed)
-        {
-            if (string.IsNullOrWhiteSpace(item.Hash)) continue;
-            if (!allowedHashes.Contains(item.Hash)) continue;
-            if (item.Translation is null) continue;
-            dedup[item.Hash] = item with { Stage = TextStage.Translated };
-        }
-
-        return [.. dedup.Values];
-    }
-
-    private static string StripMarkdownFences(string text)
-    {
-        string trimmed = text.Trim();
-        if (!trimmed.StartsWith("```", StringComparison.Ordinal)) return trimmed;
-
-        int firstNewline = trimmed.IndexOf('\n');
-        if (firstNewline >= 0)
-        {
-            trimmed = trimmed[(firstNewline + 1)..];
-        }
-
-        int lastFence = trimmed.LastIndexOf("```", StringComparison.Ordinal);
-        if (lastFence >= 0)
-        {
-            trimmed = trimmed[..lastFence];
-        }
-
-        return trimmed;
     }
 }
