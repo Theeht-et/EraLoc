@@ -19,7 +19,8 @@ When acting as a localization agent via the `eraloc` MCP server (configured in `
    - `eraloc_stats` (`dbPath`)
    - `eraloc_progress_by_file` (`dbPath`, optional `tier` / `groupDepth` / `onlyPending`) to plan `filePrefix` sharding
    - `eraloc_glossary_list` (`dbPath`, `onlyTranslated: true`)
-   - `eraloc_diagnostics` (`dbPath`, optional `includeL0: true`) to review persisted extraction diagnostics (`TopUnresolvedCalls`, `LogicKeyLockedCount`) and `Ignored`/`L0` entries
+   - `eraloc_diagnostics` (`dbPath`, optional `includeL0: true`) to review persisted extraction diagnostics (`TopUnresolvedCalls`, `LogicKeyLockedCount`, `ActiveCallRules`) and `Ignored`/`L0` entries
+   - If `TopUnresolvedCalls` lists custom print/menu helpers (e.g. `ASK_MULTI`, `COLOR_PRINT`) or internal logic helpers (e.g. `FUCK`), inspect their definitions with `eraloc_read_source` and persist `Allow`/`Block` rules via `eraloc_set_call_rules` (passing `gameDir` to re-extract immediately).
 
 ---
 
