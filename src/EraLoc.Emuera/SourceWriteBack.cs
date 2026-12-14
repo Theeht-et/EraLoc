@@ -7,8 +7,8 @@ namespace EraLoc.Emuera;
 /// <summary>
 /// 源码写回引擎：非破坏性地将原始游戏复制到独立输出目录，并依据 AST 精确行号与字符跨度
 /// 将已译词条写回 .erb/.csv 文件（UTF-8 with BOM）。
-/// 针对核心变量下标 CSV（ABL/TALENT/ITEM 等），支持 AliasSidecar（写回中文并生成 .als 保留日文下标键）、
-/// PreserveOriginal（保留日文原文）与 OverwriteRaw（直接覆盖）三种统一模式。
+/// 针对核心变量下标 CSV（ABL/TALENT/TRAIN/ITEM 等），统一采用 AliasSidecar（写回译文并生成 .als 保留日文下标键）；
+/// 不支持 .als 的编译期/ERD 配置（_Rename/VariableSize/*.erd）保持原样不写回。
 /// </summary>
 public sealed class SourceWriteBack
 {
@@ -20,7 +20,7 @@ public sealed class SourceWriteBack
             gameDir,
             outDir,
             occurrences,
-            new WriteBackOptions(PreserveCsvIdentifiers: false));
+            new WriteBackOptions());
 
     public WriteBackReport ApplyToDirectory(
         string gameDir,
@@ -51,30 +51,7 @@ public sealed class SourceWriteBack
         int generatedAliasFiles = 0;
         int generatedAliasEntries = 0;
 
-        CsvWriteBackMode csvMode = options.EffectiveCsvMode;
-        List<WriteBackOccurrence> activeOccurrences;
-        if (csvMode == CsvWriteBackMode.PreserveOriginal)
-        {
-            activeOccurrences = new List<WriteBackOccurrence>(occurrences.Count);
-            foreach (var occ in occurrences)
-            {
-                if (IsCsvIdentifierFile(occ.RelFile))
-                    preservedCsv++;
-                else
-                    activeOccurrences.Add(occ);
-            }
-            if (preservedCsv > 0)
-            {
-                warnings.Add(
-                    $"Preserved {preservedCsv} core identifier CSV occurrences (ABL/TALENT/CSTR/etc.) in original Japanese (csvMode=PreserveOriginal).");
-            }
-        }
-        else
-        {
-            activeOccurrences = occurrences as List<WriteBackOccurrence> ?? occurrences.ToList();
-        }
-
-        var byFile = activeOccurrences
+        var byFile = occurrences
             .GroupBy(o => NormalizeRelPath(o.RelFile), StringComparer.OrdinalIgnoreCase);
 
         var utf8Bom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
@@ -83,11 +60,12 @@ public sealed class SourceWriteBack
         {
             string stem = Path.GetFileNameWithoutExtension(fileGroup.Key);
             if (stem.Equals("_RENAME", StringComparison.OrdinalIgnoreCase) ||
-                stem.Equals("VARIABLESIZE", StringComparison.OrdinalIgnoreCase))
+                stem.Equals("VARIABLESIZE", StringComparison.OrdinalIgnoreCase) ||
+                fileGroup.Key.EndsWith(".erd", StringComparison.OrdinalIgnoreCase))
             {
                 int skipCount = fileGroup.Count();
                 preservedCsv += skipCount;
-                warnings.Add($"Preserved compile-time CSV config '{fileGroup.Key}' ({skipCount} occurrences skipped to keep macro/config keys intact).");
+                warnings.Add($"Preserved non-alias config '{fileGroup.Key}' ({skipCount} occurrences skipped to keep keys intact).");
                 continue;
             }
 
@@ -113,15 +91,21 @@ public sealed class SourceWriteBack
                 continue;
             }
 
-            bool isCoreCsv = csvMode == CsvWriteBackMode.AliasSidecar && IsCsvIdentifierFile(fileGroup.Key);
+            bool isCoreCsv = IsCsvIdentifierFile(fileGroup.Key);
             var aliasCandidates = isCoreCsv ? new List<(int Index, string Original)>() : null;
 
             string rawText = EraTextUtils.ReadGameText(targetPath);
             string lineEnding = rawText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
             string[] lines = rawText.Replace("\r\n", "\n").Split('\n');
 
+            IReadOnlyList<WriteBackOccurrence> fileOccurrences = fileGroup.ToList();
+            if (options.CompensateAlignmentPadding && !fileGroup.Key.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+            {
+                fileOccurrences = AlignmentPaddingCompensator.CompensateFileOccurrences(lines, fileOccurrences);
+            }
+
             bool fileModified = false;
-            foreach (var lineGroup in fileGroup.GroupBy(o => o.LineNo))
+            foreach (var lineGroup in fileOccurrences.GroupBy(o => o.LineNo))
             {
                 int idx = lineGroup.Key - 1;
                 if (idx < 0 || idx >= lines.Length)
@@ -194,16 +178,7 @@ public sealed class SourceWriteBack
                     }
 
                     string finalTranslation = occ.Translation;
-                    int endPos = occ.SpanEnd;
-                    if (options.CompensateAlignmentPadding && !fileGroup.Key.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var (adjusted, consumedAfter) = AlignmentPaddingCompensator.CompensateSpan(
-                            line, occ.SpanStart, occ.SpanEnd, occ.Original, occ.Translation);
-                        finalTranslation = adjusted;
-                        endPos += consumedAfter;
-                    }
-
-                    line = string.Concat(line.AsSpan(0, occ.SpanStart), finalTranslation, line.AsSpan(endPos));
+                    line = string.Concat(line.AsSpan(0, occ.SpanStart), finalTranslation, line.AsSpan(occ.SpanEnd));
                     applied++;
                     fileModified = true;
 
@@ -337,8 +312,6 @@ public sealed class SourceWriteBack
     private static bool IsCsvIdentifierFile(string relFile)
     {
         string norm = NormalizeRelPath(relFile);
-        if (norm.EndsWith(".erd", StringComparison.OrdinalIgnoreCase))
-            return true;
         if (!norm.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
             return false;
 

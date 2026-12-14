@@ -75,7 +75,7 @@ public sealed class EmueraEmEnhancementTests
             gameDir,
             outDir,
             occurrences,
-            new WriteBackOptions(PreserveCsvIdentifiers: true, CsvMode: CsvWriteBackMode.PreserveOriginal));
+            new WriteBackOptions());
 
         Assert.Equal(1, report.AppliedOccurrences);
         Assert.Equal(1, report.PreservedCsvOccurrences);

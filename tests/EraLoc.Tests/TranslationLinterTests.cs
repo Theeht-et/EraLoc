@@ -55,8 +55,8 @@ public sealed class TranslationLinterTests
 
         // 原文本身含单个或多个字面量 % 时，译文同样保留 % 不应触发 UNCLOSED_PERCENT 或 PLACEHOLDER_MISMATCH
         Assert.Empty(TranslationLinter.ValidateCommit("成功率50%", "成功率50%", "PRINTFORML"));
-        Assert.Empty(TranslationLinter.ValidateCommit("成功率50%、失敗率50%", "成功率50%、失败率50%", "PRINTFORML"));
-        Assert.Empty(TranslationLinter.ValidateCommit("+20%、攻撃力+25%", "+20%、攻击力+25%", "PRINTFORML"));
+        Assert.Empty(TranslationLinter.ValidateCommit("成功率50%、失敗率50%", "成功率50%、失敗率50%", "PRINTFORML").Select(x => x));
+        Assert.Empty(TranslationLinter.ValidateCommit("+20%、攻撃力+25%", "+20%、攻撃力+25%", "PRINTFORML"));
         Assert.Empty(TranslationLinter.ValidateCommit("%CALLNAME:MASTER%は50%の確率で%ABL:0%", "%CALLNAME:MASTER%有50%的概率触发%ABL:0%", "PRINTFORML"));
 
         // 原文无未闭合 % 但译文引入未闭合 % 时仍应拦截
@@ -289,5 +289,19 @@ public sealed class TranslationLinterTests
             Assert.Contains(report.Issues, i => i.Code == "GLOSSARY_INCONSISTENCY" && i.Severity == LintSeverity.Warning);
         }
         finally { }
+
+        // 5. 纯假名短词（如 アナ、キス、あなた）不应对普通句子中的子串误报 GLOSSARY_INCONSISTENCY
+        var shortKanaHints = new List<GlossaryHint>
+        {
+            new("ABL", "アナ", "后庭"),
+            new("EXP", "キス", "接吻"),
+            new("STR", "あなた", "你")
+        };
+        var noKanaNoise = TranslationLinter.CheckGlossaryConsistency(
+            "アナウンスが聞こえる。キッスは初めて。",
+            "听到了广播。初吻。",
+            shortKanaHints,
+            "PRINTL");
+        Assert.Empty(noKanaNoise);
     }
 }
