@@ -115,23 +115,17 @@ public static class TranslationLinter
             return issues;
         }
 
-        bool checkFormPlaceholders = IsFormLikeCommand(commandKind)
-            || string.Equals(commandKind, "PRINTBUTTON", StringComparison.OrdinalIgnoreCase)
-            || (EraFormParser.Parse(original).HasDynamicSegments && original.Contains("\\@", StringComparison.Ordinal));
-
-        if (checkFormPlaceholders)
+        // 不依赖指令白名单，直接以原文为基准校验占位符签名：原文有的必须保留，原文没有的不能凭空多出
+        string expectedSig = expectedPlaceholderSig ?? EraTextUtils.ExtractPlaceholderSignature(original);
+        string actualSig = EraTextUtils.ExtractPlaceholderSignature(translation);
+        if (!string.Equals(expectedSig, actualSig, StringComparison.Ordinal))
         {
-            string expectedSig = expectedPlaceholderSig ?? EraTextUtils.ExtractPlaceholderSignature(original);
-            string actualSig = EraTextUtils.ExtractPlaceholderSignature(translation);
-            if (!string.Equals(expectedSig, actualSig, StringComparison.Ordinal))
-            {
-                issues.Add(new LintIssue(
-                    LintSeverity.Error,
-                    "PLACEHOLDER_MISMATCH",
-                    $"Placeholder mismatch: expected [{expectedSig}], got [{actualSig}].",
-                    textHash, relFile, funcName, lineNo, commandKind,
-                    Hint: GetHint("PLACEHOLDER_MISMATCH")));
-            }
+            issues.Add(new LintIssue(
+                LintSeverity.Error,
+                "PLACEHOLDER_MISMATCH",
+                $"Placeholder mismatch: expected [{expectedSig}], got [{actualSig}].",
+                textHash, relFile, funcName, lineNo, commandKind,
+                Hint: GetHint("PLACEHOLDER_MISMATCH")));
         }
 
         issues.AddRange(ValidateFormat(original, translation, commandKind, textHash, relFile, funcName, lineNo));
@@ -201,28 +195,22 @@ public static class TranslationLinter
 
         // 3. 以原文为基准对比 % 和 { }：只有原文自身闭合合法、而译文破坏了闭合时才拦截；
         // 若原文自身就含字面量 %（如 50%）或孤立括号，译文如实保留则放行
-        bool checkFormDelimiters = IsFormLikeCommand(commandKind)
-            || origParsed.HasDynamicSegments;
-
-        if (checkFormDelimiters)
+        if (!origParsed.HasUnclosedPercent && transParsed.HasUnclosedPercent)
         {
-            if (!origParsed.HasUnclosedPercent && transParsed.HasUnclosedPercent)
-            {
-                issues.Add(new LintIssue(
-                    LintSeverity.Error,
-                    "UNCLOSED_PERCENT",
-                    "Unclosed '%' expression delimiter in FORM string.",
-                    textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNCLOSED_PERCENT")));
-            }
+            issues.Add(new LintIssue(
+                LintSeverity.Error,
+                "UNCLOSED_PERCENT",
+                "Unclosed '%' expression delimiter in FORM string.",
+                textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNCLOSED_PERCENT")));
+        }
 
-            if (!origParsed.HasUnbalancedBrace && transParsed.HasUnbalancedBrace)
-            {
-                issues.Add(new LintIssue(
-                    LintSeverity.Error,
-                    "UNBALANCED_BRACE",
-                    "Unbalanced '{' / '}' expression delimiters in FORM string.",
-                    textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNBALANCED_BRACE")));
-            }
+        if (!origParsed.HasUnbalancedBrace && transParsed.HasUnbalancedBrace)
+        {
+            issues.Add(new LintIssue(
+                LintSeverity.Error,
+                "UNBALANCED_BRACE",
+                "Unbalanced '{' / '}' expression delimiters in FORM string.",
+                textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNBALANCED_BRACE")));
         }
 
         // 4. HTML_PRINT 子集结构与锁定属性校验
