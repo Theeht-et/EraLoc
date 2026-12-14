@@ -78,6 +78,18 @@ public sealed partial class AstExtractor
     [GeneratedRegex(@"^@([A-Za-z0-9_\u3000-\u9fff\uff00-\uffef]+)")]
     private static partial Regex FuncDefRegex();
 
+    [GeneratedRegex(@"<[^>]*>")]
+    private static partial Regex HtmlTagStripRegex();
+
+    [GeneratedRegex(@"title\s*=\s*(['""])(.*?)\1", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex HtmlTitleAttrRegex();
+
+    [GeneratedRegex(@"^\s*#DEFINE\s+([^\s;]+)\s+""((?:[^""\\]|\\.)*)""\s*(?:;.*)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex ErhDefineStringRegex();
+
+    [GeneratedRegex(@"^\s*#DIMS\s+(?:(?:CONST|SAVEDATA|CHARADATA|GLOBAL|DYNAMIC|REF)\s+)*([^\s,=;]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex ErhDimsHeaderRegex();
+
     [GeneratedRegex(@"^(?:CALL|CALLFORM|JUMP|JUMPFORM|TRYCALL|TRYCALLFORM|TRYCCALL|TRYCCALLFORM|TRYJUMP|TRYJUMPFORM|CALLEVENT|CALLF|CALLFORMF)\s+([A-Za-z0-9_\u3000-\u9fff\uff00-\uffef]+)", RegexOptions.IgnoreCase)]
     private static partial Regex CallTargetRegex();
 
@@ -105,6 +117,21 @@ public sealed partial class AstExtractor
             CsvExtractor.ExtractCsvEntries(gameDirectory, csvRoot, csvItems);
         }
         var csvIdentifierTables = SafeCallAnalyzer.BuildCoreCsvIdentifierTables(csvItems);
+        if (Directory.Exists(erbRoot))
+        {
+            foreach (var (erdTable, erdTerms) in CsvExtractor.ExtractErdProtectedIdentifiers(erbRoot))
+            {
+                if (!csvIdentifierTables.TryGetValue(erdTable, out var existing))
+                {
+                    csvIdentifierTables[erdTable] = erdTerms;
+                }
+                else
+                {
+                    foreach (string term in erdTerms)
+                        existing.Add(term);
+                }
+            }
+        }
 
         bool astSucceeded = false;
         if (Directory.Exists(erbRoot) && Directory.Exists(csvRoot))
@@ -115,6 +142,11 @@ public sealed partial class AstExtractor
         if (!astSucceeded && Directory.Exists(erbRoot))
         {
             ExtractErbWithRegexFallback(gameDirectory, erbRoot, outFuncs, outItems);
+        }
+
+        if (Directory.Exists(erbRoot))
+        {
+            ExtractErhHeaderConstants(gameDirectory, erbRoot, outItems);
         }
 
         outItems.AddRange(csvItems);
@@ -682,7 +714,7 @@ public sealed partial class AstExtractor
         string cmd = instr.FunctionCode.ToString().ToUpperInvariant();
         var arg = EraLineSpanScanner.ExtractFirstArgument(rawLine, instr.FunctionCode.ToString());
         if (arg is { IsQuoted: true })
-            return [new AstSpanItem(arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End, cmd)];
+            return RefineHtmlTitleSpans([new AstSpanItem(arg.Content, arg.ContentSpan.Start, arg.ContentSpan.End, cmd)]);
 
         AExpression? expr = instr.Argument switch
         {
@@ -693,9 +725,45 @@ public sealed partial class AstExtractor
         if (expr != null)
         {
             int kwEnd = EraLineSpanScanner.FindStatementKeywordEnd(rawLine, instr.FunctionCode.ToString());
-            return AstDataflowAnalyzer.ExtractExpressionLiteralSpans(expr, rawLine, cmd, kwEnd, stopAtTopLevelComma: true);
+            return RefineHtmlTitleSpans(AstDataflowAnalyzer.ExtractExpressionLiteralSpans(expr, rawLine, cmd, kwEnd, stopAtTopLevelComma: true));
         }
         return [];
+    }
+
+    private static List<AstSpanItem> RefineHtmlTitleSpans(List<AstSpanItem> rawSpans)
+    {
+        if (rawSpans.Count == 0)
+            return rawSpans;
+
+        var refined = new List<AstSpanItem>(rawSpans.Count);
+        foreach (var sp in rawSpans)
+        {
+            if (sp.Payload.Contains("title", StringComparison.OrdinalIgnoreCase))
+            {
+                string withoutTags = HtmlTagStripRegex().Replace(sp.Payload, string.Empty);
+                if (!EraTextUtils.JapaneseCharRegex().IsMatch(withoutTags))
+                {
+                    bool matchedTitle = false;
+                    foreach (Match m in HtmlTitleAttrRegex().Matches(sp.Payload))
+                    {
+                        Group valGroup = m.Groups[2];
+                        if (valGroup.Length > 0 && EraTextUtils.JapaneseCharRegex().IsMatch(valGroup.Value))
+                        {
+                            refined.Add(new AstSpanItem(
+                                valGroup.Value,
+                                sp.SpanStart + valGroup.Index,
+                                sp.SpanStart + valGroup.Index + valGroup.Length,
+                                "HTML_TITLE"));
+                            matchedTitle = true;
+                        }
+                    }
+                    if (matchedTitle)
+                        continue;
+                }
+            }
+            refined.Add(sp);
+        }
+        return refined;
     }
 
     private static HashSet<string> ComputeReachableFunctions(
@@ -1111,6 +1179,131 @@ public sealed partial class AstExtractor
             return true;
         }
         return false;
+    }
+
+    private static void ExtractErhHeaderConstants(
+        string gameDirectory,
+        string erbRoot,
+        List<ExtractedItem> outItems)
+    {
+        var erbFiles = Directory.EnumerateFiles(erbRoot, "*.erb", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive });
+        var logicKeyStrings = StringSafetyGraphAnalyzer.CollectLogicKeyStrings(erbFiles.Select(EraTextUtils.ReadGameLines));
+
+        foreach (string file in Directory.EnumerateFiles(erbRoot, "*.erh", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive }))
+        {
+            string rel = Path.GetRelativePath(gameDirectory, file).Replace('\\', '/');
+            string[] lines = EraTextUtils.ReadGameLines(file);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string raw = lines[i];
+                var defMatch = ErhDefineStringRegex().Match(raw);
+                if (defMatch.Success)
+                {
+                    Group valGroup = defMatch.Groups[2];
+                    AddErbItemIfTranslatable(
+                        outItems,
+                        valGroup.Value,
+                        TranslationTier.L1_CoreSkeleton,
+                        rel,
+                        "__ERH__",
+                        i + 1,
+                        valGroup.Index,
+                        valGroup.Index + valGroup.Length,
+                        "ERH_DEFINE",
+                        Array.Empty<string>(),
+                        null,
+                        logicKeyStrings);
+                    continue;
+                }
+
+                var dimsMatch = ErhDimsHeaderRegex().Match(raw);
+                if (!dimsMatch.Success)
+                    continue;
+
+                int eqIdx = FindCharOutsideQuotes(raw, '=');
+                if (eqIdx < 0)
+                    continue;
+
+                foreach (var (val, spanStart, spanEnd) in ScanQuotedLiteralsAfter(raw, eqIdx + 1))
+                {
+                    AddErbItemIfTranslatable(
+                        outItems,
+                        val,
+                        TranslationTier.L1_CoreSkeleton,
+                        rel,
+                        "__ERH__",
+                        i + 1,
+                        spanStart,
+                        spanEnd,
+                        "ERH_DIMS",
+                        Array.Empty<string>(),
+                        null,
+                        logicKeyStrings);
+                }
+            }
+        }
+    }
+
+    private static int FindCharOutsideQuotes(string line, char target)
+    {
+        bool inQuotes = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c == '\\' && inQuotes && i + 1 < line.Length)
+            {
+                i++;
+                continue;
+            }
+            if (c == '"')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+            if (!inQuotes && c == ';')
+                return -1;
+            if (!inQuotes && c == target)
+                return i;
+        }
+        return -1;
+    }
+
+    private static List<(string Value, int SpanStart, int SpanEnd)> ScanQuotedLiteralsAfter(string line, int startIdx)
+    {
+        var results = new List<(string, int, int)>();
+        bool inQuotes = false;
+        int contentStart = -1;
+
+        for (int i = startIdx; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c == '\\' && inQuotes && i + 1 < line.Length)
+            {
+                i++;
+                continue;
+            }
+            if (c == '"')
+            {
+                if (!inQuotes)
+                {
+                    inQuotes = true;
+                    contentStart = i + 1;
+                }
+                else
+                {
+                    inQuotes = false;
+                    if (contentStart >= 0 && i >= contentStart)
+                    {
+                        results.Add((line[contentStart..i], contentStart, i));
+                    }
+                    contentStart = -1;
+                }
+                continue;
+            }
+            if (!inQuotes && c == ';')
+                break;
+        }
+        return results;
     }
 
     public static IReadOnlyList<string> BuildCollapsedBranchPath(IEnumerable<string> activeBranchStack) =>
