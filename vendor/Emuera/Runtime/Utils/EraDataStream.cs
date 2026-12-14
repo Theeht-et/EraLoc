@@ -20,6 +20,7 @@ internal sealed class EraDataResult
 {
 	public EraDataState State = EraDataState.OK;
 	public string DataMes = "";
+	public long Version;
 }
 
 /// <summary>
@@ -462,7 +463,7 @@ internal sealed class EraDataWriter : IDisposable
 	//public EraDataWriter(string filepath)
 	//{
 	//    FileStream file = new FileStream(filepath, FileMode.Create, FileAccess.Write);
-	//    writer = new StreamWriter(file, Config.SaveEncode);
+	//    writer = new StreamWriter(file, Config.Encode);
 	//    //writer = new StreamWriter(filepath, false, Config.SaveEncode);
 	//}
 	public EraDataWriter(Stream file, bool leaveOpen = false)

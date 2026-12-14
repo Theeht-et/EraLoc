@@ -1,4 +1,5 @@
-﻿using System.Text;
+using System;
+using System.Text;
 
 namespace MinorShift.Emuera.Runtime.Utils;
 
@@ -6,11 +7,39 @@ namespace MinorShift.Emuera.Runtime.Utils;
 internal static class LangManager
 {
 	static Encoding lang;
+	static Encoding japanese;
 
 	public static void setEncode(int code)
 	{
 		Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 		lang = Encoding.GetEncoding(code);
+		japanese = Encoding.GetEncoding(932);
+	}
+
+	private static int GetByteCountLang(string str)
+	{
+		int length = 0;
+		foreach (char c in str)
+		{
+			string value = c.ToString();
+			byte[] bytes = lang.GetBytes(value);
+
+			if (lang.GetString(bytes) == value)
+			{
+				length += bytes.Length;
+				continue;
+			}
+
+			byte[] japaneseBytes = japanese.GetBytes(value);
+			if (japanese.GetString(japaneseBytes) == value)
+			{
+				length += japaneseBytes.Length;
+				continue;
+			}
+
+			length += bytes.Length;
+		}
+		return length;
 	}
 
 	public static int GetStrlenLang(string str)
@@ -19,8 +48,9 @@ internal static class LangManager
 		{
 			return str.Length;
 		}
-		return lang.GetByteCount(str);
+		return GetByteCountLang(str);
 	}
+
 	public static int GetUFTIndex(string str, int LangIndex)
 	{
 		if (LangIndex <= 0)
@@ -32,7 +62,7 @@ internal static class LangManager
 		int JIScnt = 0;
 		for (int i = 0; i < str.Length; i++)
 		{
-			JIScnt += lang.GetByteCount(str[UTFcnt].ToString());
+			JIScnt += GetByteCountLang(str[UTFcnt].ToString());
 			UTFcnt++;
 			if (JIScnt >= LangIndex)
 				break;
@@ -61,7 +91,7 @@ internal static class LangManager
 		{
 			for (int i = 0; i < str.Length; i++)
 			{
-				JIScnt += lang.GetByteCount(str[UTFcnt].ToString());
+				JIScnt += GetByteCountLang(str[UTFcnt].ToString());
 				UTFcnt++;
 				if (JIScnt >= startindex)
 					break;
@@ -74,7 +104,7 @@ internal static class LangManager
 		while (true)
 		{
 			ret.Append(str[UTFcnt]);
-			JIScnt += lang.GetByteCount(str[UTFcnt].ToString());
+			JIScnt += GetByteCountLang(str[UTFcnt].ToString());
 			UTFcnt++;
 			if (JIScnt >= length)
 				break;
