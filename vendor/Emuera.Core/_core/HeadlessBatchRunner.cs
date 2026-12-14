@@ -85,7 +85,7 @@ public sealed partial class HeadlessRuntimeSession
         RegexOptions.Compiled);
 
     private static readonly Regex HtmlTagStripRegex = new(@"<[^>]+>", RegexOptions.Compiled);
-    private static readonly Regex JapaneseCharRegex = new(@"[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]", RegexOptions.Compiled);
+    private static readonly Regex JapaneseCharRegex = new(@"[\u3040-\u309f\u30a0-\u30ff]", RegexOptions.Compiled);
 
     private readonly HashSet<(string File, int Line)> _coveredLines = [];
     private bool _coverageEnabled;
@@ -291,6 +291,15 @@ public sealed partial class HeadlessRuntimeSession
                         }
                         else
                         {
+                            if (tc.AutoEnsureCharacter)
+                            {
+                                var vEval = GlobalStatic.VEvaluator;
+                                var vData = GlobalStatic.VariableData;
+                                while (vData.CharacterList.Count < 2)
+                                    vEval.AddCharacterFromCsvNo(0);
+                                if (vEval.TARGET <= 0 && vData.CharacterList.Count > 1)
+                                    vEval.TARGET = 1;
+                            }
                             step = CallFunction(tc.FuncName, tc.Inputs, localOverrides, tc.AutoEnsureCharacter);
                         }
 

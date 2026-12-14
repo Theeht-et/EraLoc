@@ -120,6 +120,15 @@ public static class Program
                     GetArg("--from-stage"),
                     includeVerified: args.Contains("--include-verified")),
                 "verify" => RunVerify(GetArg("--game"), GetArg("--baseline")),
+                "test" => RunTestCli(
+                    GetArg("--game"),
+                    GetArg("--baseline"),
+                    GetArg("--db"),
+                    GetArg("--profile"),
+                    int.TryParse(GetArg("--max-funcs"), out int tmf) ? tmf : 0,
+                    int.TryParse(GetArg("--auto-explore"), out int tae) ? tae : 2,
+                    args.Contains("--preview"),
+                    int.TryParse(GetArg("--max-width"), out int tmw) ? tmw : 0),
                 "lint" => RunLint(GetArg("--db") ?? "eraloc.db", int.TryParse(GetArg("--max-printc-width"), out int lpw) ? lpw : TranslationLinter.DefaultMaxPrintCWidth, int.TryParse(GetArg("--limit"), out int llim) ? llim : 200),
                 "glossary-list" => RunGlossaryList(
                     GetArg("--db") ?? "eraloc.db",
@@ -412,6 +421,30 @@ public static class Program
         var report = store.ResetTexts(hashes, relFile, funcName, fromStage, includeVerified);
         Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, report }, AgentTranslationDefaults.JsonOpts));
         return 0;
+    }
+
+    private static int RunTestCli(
+        string? gameDir,
+        string? baselineDir,
+        string? dbPath,
+        string? profile,
+        int maxFuncs,
+        int autoExplore,
+        bool preview,
+        int maxWidth)
+    {
+        if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
+        var report = EraTestEngine.Run(
+            gameDir: gameDir,
+            baselineDir: baselineDir,
+            dbPath: dbPath,
+            profile: EraTestEngine.ParseProfile(profile),
+            maxFunctions: maxFuncs,
+            autoExploreSteps: autoExplore,
+            includePreview: preview,
+            maxWidthChars: maxWidth);
+        Console.WriteLine(JsonSerializer.Serialize(report, AgentTranslationDefaults.JsonOpts));
+        return report.Ok ? 0 : 2;
     }
 
     private static int RunVerify(string? gameDir, string? baselineDir)

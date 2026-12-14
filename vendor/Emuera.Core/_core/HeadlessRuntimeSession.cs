@@ -188,7 +188,44 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
 
     public void PrintHtml(string str, bool toPrintBuffer)
     {
-        if (!string.IsNullOrEmpty(str)) Lines.Add(str);
+        if (!string.IsNullOrEmpty(str))
+        {
+            try
+            {
+                var displayLines = HtmlManager.Html2DisplayLine(str, _strMeasure, this);
+                if (displayLines != null)
+                {
+                    foreach (var dl in displayLines)
+                    {
+                        if (dl?.Buttons == null) continue;
+                        foreach (var btn in dl.Buttons)
+                        {
+                            if (btn != null && btn.IsButton)
+                            {
+                                string val = btn.IsInteger
+                                    ? btn.Input.ToString(CultureInfo.InvariantCulture)
+                                    : (btn.Inputs ?? string.Empty);
+                                Buttons.Add(new HeadlessButton(btn.ToString(), val, btn.IsInteger));
+                            }
+                        }
+                    }
+                }
+            }
+            catch (CodeEE ex)
+            {
+                Errors.Add($"HTML_PRINT_ERROR: {ex.Message}");
+            }
+            catch (EmueraException ex)
+            {
+                Errors.Add($"HTML_PRINT_ERROR: {ex.Message}");
+            }
+            catch (Exception ex) when (ex is PlatformNotSupportedException or TypeInitializationException or DllNotFoundException)
+            {
+                // Ignore Win32/GDI+ FontFactory PInvoke on Linux headless
+            }
+
+            Lines.Add(str);
+        }
         if (!toPrintBuffer) _lineCount++;
     }
 

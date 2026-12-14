@@ -842,6 +842,63 @@ public sealed partial class SqliteStore
         return keys;
     }
 
+
+    public sealed record TranslatedTestLine(string RelFile, int LineNo, string FuncName, string BranchPath);
+
+    public sealed record TranslatedTestTargets(
+        IReadOnlyList<string> TranslatedErbFiles,
+        IReadOnlyList<string> TranslatedFunctions,
+        IReadOnlyList<TranslatedTestLine> TranslatedErbLines
+    );
+
+    public TranslatedTestTargets GetTranslatedTestTargets(int maxFunctions = 40)
+    {
+        if (maxFunctions <= 0) maxFunctions = 40;
+
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var funcs = new List<(string FuncName, int MinTier)>();
+        var funcSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var lines = new List<TranslatedTestLine>();
+        var lineSeen = new HashSet<(string RelFile, int LineNo)>();
+
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT o.rel_file, o.func_name, o.line_no, o.branch_path, t.tier
+            FROM texts t
+            JOIN occurrences o ON o.text_hash = t.text_hash
+            WHERE t.stage >= 1 AND t.translation != ''
+              AND o.command_kind != 'CSV'
+            ORDER BY t.tier ASC, o.rel_file ASC, o.line_no ASC;
+            """;
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            string rel = r.GetString(0).Replace('\\', '/').TrimStart('/');
+            string func = r.GetString(1);
+            int lineNo = r.GetInt32(2);
+            string branch = r.GetString(3);
+            int tier = r.GetInt32(4);
+
+            if (rel.EndsWith(".erb", StringComparison.OrdinalIgnoreCase))
+                files.Add(rel);
+
+            if (!string.IsNullOrWhiteSpace(func) &&
+                !func.Equals("__CSV__", StringComparison.OrdinalIgnoreCase) &&
+                funcSeen.Add(func))
+            {
+                funcs.Add((func, tier));
+            }
+
+            if (lineSeen.Add((rel, lineNo)))
+                lines.Add(new TranslatedTestLine(rel, lineNo, func, branch));
+        }
+
+        return new TranslatedTestTargets(
+            TranslatedErbFiles: files.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
+            TranslatedFunctions: funcs.OrderBy(x => x.MinTier).ThenBy(x => x.FuncName, StringComparer.OrdinalIgnoreCase).Take(maxFunctions).Select(x => x.FuncName).ToList(),
+            TranslatedErbLines: lines);
+    }
+
     private sealed class RelFileLineComparer : IEqualityComparer<(string RelFile, int LineNo)>
     {
         public static readonly RelFileLineComparer Instance = new();
