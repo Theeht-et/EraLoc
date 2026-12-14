@@ -19,16 +19,6 @@ public sealed record InitWorkflowResult(
     [property: JsonPropertyName("builtinGlossary")] BuiltinGlossarySeedReport? BuiltinGlossary = null
 );
 
-public sealed record VerifyWorkflowResult(
-    [property: JsonPropertyName("ok")] bool Ok,
-    [property: JsonPropertyName("report")] EmueraVerifyReport Report,
-    [property: JsonPropertyName("baseline")] EmueraVerifyReport? Baseline,
-    [property: JsonPropertyName("newLevel1")] int? NewLevel1,
-    [property: JsonPropertyName("newLevel2")] int? NewLevel2,
-    [property: JsonPropertyName("newLevel3")] int? NewLevel3,
-    [property: JsonPropertyName("newDiagnostics")] IReadOnlyList<EmueraDiagnosticItem>? NewDiagnostics
-);
-
 public sealed record SetCallRulesWorkflowResult(
     [property: JsonPropertyName("ok")] bool Ok,
     [property: JsonPropertyName("dbPath")] string DbPath,
@@ -119,36 +109,6 @@ public static class HostWorkflows
             Rules: activeRules,
             Reextracted: initResult != null,
             InitResult: initResult);
-    }
-
-    public static VerifyWorkflowResult Verify(string gameDir, string? baselineDir = null)
-    {
-        var verifier = new EmueraVerifier();
-        if (!string.IsNullOrWhiteSpace(baselineDir))
-        {
-            var diff = verifier.VerifyWithBaseline(gameDir, baselineDir);
-            bool ok = diff.NewLevel2 <= 0 && diff.NewLevel3 <= 0;
-            return new VerifyWorkflowResult(
-                Ok: ok,
-                Report: diff.Report,
-                Baseline: diff.Baseline,
-                NewLevel1: diff.NewLevel1,
-                NewLevel2: diff.NewLevel2,
-                NewLevel3: diff.NewLevel3,
-                NewDiagnostics: diff.NewDiagnostics
-            );
-        }
-
-        var report = verifier.Verify(gameDir);
-        return new VerifyWorkflowResult(
-            Ok: report.Success,
-            Report: report,
-            Baseline: null,
-            NewLevel1: null,
-            NewLevel2: null,
-            NewLevel3: null,
-            NewDiagnostics: null
-        );
     }
 
     public static RunBatchWorkflowResult RunBatch(

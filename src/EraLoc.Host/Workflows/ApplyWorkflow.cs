@@ -9,13 +9,7 @@ public sealed record ApplyWorkflowResult(
     bool Ok,
     string DbPath,
     WriteBackReport Report,
-    LintReport LintReport,
-    EmueraVerifyReport? VerifyReport,
-    EmueraVerifyReport? BaselineReport,
-    int? NewLevel1,
-    int? NewLevel2,
-    int? NewLevel3,
-    IReadOnlyList<EmueraDiagnosticItem>? NewDiagnostics
+    LintReport LintReport
 );
 
 public static class ApplyWorkflow
@@ -23,8 +17,7 @@ public static class ApplyWorkflow
     public static ApplyWorkflowResult Execute(
         string gameDir,
         string outDir,
-        string dbPath,
-        bool verify = false)
+        string dbPath)
     {
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string fullGame = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -58,30 +51,12 @@ public static class ApplyWorkflow
         var lintReport = store.LintTranslations(
             maxPrintCWidth: maxPrintCWidth,
             maxIssues: AgentTranslationDefaults.DefaultLintLimit);
-        EmueraBaselineDiffReport? verifyDiff = null;
-        if (verify)
-        {
-            var targets = store.GetTranslatedTestTargets(maxFunctions: 500);
-            var verifier = new EmueraVerifier();
-            verifyDiff = targets.TranslatedErbFiles.Count > 0
-                ? verifier.VerifyTargetsWithBaseline(outDir, gameDir, targets.TranslatedErbFiles)
-                : verifier.VerifyWithBaseline(outDir, gameDir);
-        }
-
-        bool ok = lintReport.ErrorCount == 0
-            && (verifyDiff is null || (verifyDiff.NewLevel2 <= 0 && verifyDiff.NewLevel3 <= 0));
 
         return new ApplyWorkflowResult(
-            Ok: ok,
+            Ok: lintReport.ErrorCount == 0,
             DbPath: dbPath,
             Report: report,
-            LintReport: lintReport,
-            VerifyReport: verifyDiff?.Report,
-            BaselineReport: verifyDiff?.Baseline,
-            NewLevel1: verifyDiff?.NewLevel1,
-            NewLevel2: verifyDiff?.NewLevel2,
-            NewLevel3: verifyDiff?.NewLevel3,
-            NewDiagnostics: verifyDiff?.NewDiagnostics
+            LintReport: lintReport
         );
     }
 }

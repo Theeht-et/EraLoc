@@ -396,7 +396,7 @@ public sealed class AstAndStoreTests
 
             // 3. tools/list
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
-            Assert.Equal(24, listResp["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(23, listResp["result"]!["tools"]!.AsArray().Count);
 
             // 4. eraloc_init
             string callInit = JsonSerializer.Serialize(new
@@ -860,28 +860,48 @@ public sealed class AstAndStoreTests
     }
 
     [Fact]
-    public void AlignmentPaddingCompensator_PadsNarrowerAndTrimsWiderColumns_PreservingDialogue()
+    public void AlignmentPaddingCompensator_CompensatesRightAlignInternalColsAndInlinePrint_WhilePreservingDialogue()
     {
-        string btnLine = "PRINTBUTTON \"体力強化　　\", 1";
-        var (narrowAdj, narrowConsumed) = AlignmentPaddingCompensator.CompensateSpan(
-            btnLine, 13, 19, "体力強化　　", "强化");
-        Assert.Equal("强化        ", narrowAdj);
-        Assert.Equal(0, narrowConsumed);
-        Assert.Equal(
-            AlignmentPaddingCompensator.GetDisplayWidth("体力強化　　"),
-            AlignmentPaddingCompensator.GetDisplayWidth(narrowAdj));
+        string[] lines =
+        [
+            "@SHOW_MENU",
+            "PRINTL 　　　　　髪",
+            "PRINTL 　　　太もも",
+            @"PRINTFORML [2] 襲撃イベント　　　　：\@ FLAG:0 ? ON # OFF\@",
+            "PRINT [103] - アイテム　　　　",
+            "PRINT [104] - アイテム　　　　",
+            "PRINT [198] - キャラ除外・復帰",
+            "PRINTFORML 「おはようございます」"
+        ];
 
-        string colLine = "PRINTFORML 体力強化    [11] 気力";
-        var (wideAdj, wideConsumed) = AlignmentPaddingCompensator.CompensateSpan(
-            colLine, 11, 15, "体力強化", "强化体力上限");
-        Assert.Equal("强化体力上限", wideAdj);
-        Assert.Equal(3, wideConsumed);
+        var occs = new List<WriteBackOccurrence>
+        {
+            new("ERB/MENU.ERB", 2, 7, 13, "　　　　　髪", "发"),
+            new("ERB/MENU.ERB", 3, 7, 13, "　　　太もも", "大腿"),
+            new("ERB/MENU.ERB", 4, 11, 43, @"[2] 襲撃イベント　　　　：\@ FLAG:0 ? ON # OFF\@", @"[2] 袭击事件：\@ FLAG:0 ? ON # OFF\@"),
+            new("ERB/MENU.ERB", 5, 6, 18, "[103] - アイテム", "[103] - 道具"),
+            new("ERB/MENU.ERB", 7, 6, 22, "[198] - キャラ除外・復帰", "[198] - 角色除外"),
+            new("ERB/MENU.ERB", 8, 11, 22, "「おはようございます」", "「早上好」")
+        };
 
-        string dlgLine = "PRINTFORML 「おはようございます」";
-        var (dlgAdj, dlgConsumed) = AlignmentPaddingCompensator.CompensateSpan(
-            dlgLine, 11, 22, "「おはようございます」", "「早上好」");
-        Assert.Equal("「早上好」", dlgAdj);
-        Assert.Equal(0, dlgConsumed);
+        var adjusted = AlignmentPaddingCompensator.CompensateFileOccurrences(lines, occs);
+
+        // Pass 1: 右对齐兄弟行保持一致的总宽度（12）
+        Assert.Equal(12, AlignmentPaddingCompensator.GetDisplayWidth(adjusted[0].Translation));
+        Assert.Equal(12, AlignmentPaddingCompensator.GetDisplayWidth(adjusted[1].Translation));
+
+        // Pass 2: 内部双栏间距恢复到原右栏起始列（24）
+        int colonIdx = adjusted[2].Translation.IndexOf('：');
+        Assert.True(colonIdx > 0);
+        Assert.Equal(24, AlignmentPaddingCompensator.GetDisplayWidth(adjusted[2].Translation[..colonIdx]));
+
+        // Pass 3: 不换行 PRINT 菜单单元格与满宽兄弟行保持相同总宽度（24）
+        Assert.Equal(lines[4].Length, adjusted[3].SpanEnd);
+        Assert.Equal(24, AlignmentPaddingCompensator.GetDisplayWidth(adjusted[3].Translation));
+        Assert.Equal(24, AlignmentPaddingCompensator.GetDisplayWidth(adjusted[4].Translation));
+
+        // 普通对话不被加空格
+        Assert.Equal("「早上好」", adjusted[5].Translation);
     }
 
     [Fact]

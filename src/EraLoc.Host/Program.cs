@@ -84,13 +84,13 @@ public static class Program
                     maxChunks: int.TryParse(GetArg("--max-chunks"), out int tmch) ? tmch : 0,
                     concurrency: int.TryParse(GetArg("--concurrency"), out int tcon) ? tcon : 1,
                     csvFirst: !args.Contains("--no-csv-first"),
-                    dryRun: args.Contains("--dry-run")),
+                    dryRun: args.Contains("--dry-run"),
+                    filePrefix: GetArg("--file-prefix")),
                 "export" => RunExport(GetArg("--db") ?? "eraloc.db", GetArg("--out") ?? "overlay.json"),
                 "apply" => RunApply(
                     GetArg("--game"),
                     GetArg("--db") ?? "eraloc.db",
-                    GetArg("--out"),
-                    verify: args.Contains("--verify")),
+                    GetArg("--out")),
                 "query" => RunQuery(
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--file"),
@@ -113,7 +113,6 @@ public static class Program
                     GetArg("--func"),
                     GetArg("--from-stage"),
                     includeVerified: args.Contains("--include-verified")),
-                "verify" => RunVerify(GetArg("--game"), GetArg("--baseline")),
                 "test" => RunTestCli(
                     GetArg("--game"),
                     GetArg("--baseline"),
@@ -123,7 +122,6 @@ public static class Program
                     int.TryParse(GetArg("--auto-explore"), out int tae) ? tae : 2,
                     args.Contains("--preview"),
                     int.TryParse(GetArg("--max-width"), out int tmw) ? tmw : 0),
-                "lint" => RunLint(GetArg("--db") ?? "eraloc.db", int.TryParse(GetArg("--max-printc-width"), out int lpw) ? lpw : TranslationLinter.DefaultMaxPrintCWidth, int.TryParse(GetArg("--limit"), out int llim) ? llim : 200),
                 "glossary-seed" => RunGlossarySeed(
                     GetArg("--db") ?? "eraloc.db",
                     !args.Contains("--csv-only")),
@@ -265,7 +263,8 @@ public static class Program
         int maxChunks,
         int concurrency,
         bool csvFirst,
-        bool dryRun)
+        bool dryRun,
+        string? filePrefix = null)
     {
         var tier = HostWorkflows.ParseOptionalTranslationTier(tierArg, "--tier")
             ?? TranslationTier.L1_CoreSkeleton;
@@ -286,7 +285,8 @@ public static class Program
             MaxChunks: maxChunks,
             Concurrency: concurrency,
             CsvFirst: csvFirst,
-            DryRun: dryRun
+            DryRun: dryRun,
+            FilePrefix: filePrefix
         );
 
         var progressLock = new object();
@@ -321,13 +321,12 @@ public static class Program
     private static int RunApply(
         string? gameDir,
         string dbPath,
-        string? outDir,
-        bool verify)
+        string? outDir)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         if (string.IsNullOrWhiteSpace(outDir)) return Fail("Missing --out <dir>");
 
-        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath, verify);
+        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath);
         Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
         return result.Ok ? 0 : 2;
     }
@@ -448,22 +447,6 @@ public static class Program
             maxWidthChars: maxWidth);
         Console.WriteLine(JsonSerializer.Serialize(report, AgentTranslationDefaults.JsonOpts));
         return report.Ok ? 0 : 2;
-    }
-
-    private static int RunVerify(string? gameDir, string? baselineDir)
-    {
-        if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
-        var result = HostWorkflows.Verify(gameDir, baselineDir);
-        Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
-        return result.Ok ? 0 : 1;
-    }
-
-    private static int RunLint(string dbPath, int maxPrintCWidth, int limit)
-    {
-        using var store = new SqliteStore(dbPath);
-        var report = store.LintTranslations(maxPrintCWidth, limit);
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.ErrorCount == 0, dbPath, report }, AgentTranslationDefaults.JsonOpts));
-        return report.ErrorCount == 0 ? 0 : 2;
     }
 
     private static int RunGlossaryList(string dbPath, string? table, bool onlyTranslated, int limit)
@@ -602,11 +585,8 @@ public static class Program
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
               apply     --game <dir> --db <path> --out <dir>  Write translations back (core CSVs use .als sidecars)
-                        [--verify]
               test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]
                         [--max-funcs N] [--auto-explore N] [--preview] [--max-width N]  Unified tiered test engine
-              verify    --game <dir> [--baseline <origDir>]  Standalone EmueraAnalyzer verification (prefer 'test')
-              lint      --db <path> [--max-printc-width 28] [--limit 200]  Standalone SQLite lint (prefer 'test')
               glossary-seed --db <path> [--csv-only]          Seed matching terms from built-in ERA dictionary
               glossary-list --db <path> [--table T] [--translated-only]  List glossary terms
               glossary-set  --db <path> [--table T --original O --translation X]  Upsert glossary terms

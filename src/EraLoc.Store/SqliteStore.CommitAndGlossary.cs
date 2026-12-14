@@ -372,7 +372,9 @@ public sealed partial class SqliteStore
 
     public LintReport LintTranslations(
         int maxPrintCWidth = TranslationLinter.DefaultMaxPrintCWidth,
-        int maxIssues = 200)
+        int maxIssues = 200,
+        bool includeFormatChecks = true,
+        bool includeGlossaryChecks = true)
     {
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = """
@@ -384,9 +386,11 @@ public sealed partial class SqliteStore
             ORDER BY t.tier, o.rel_file, o.line_no, o.span_start;
             """;
 
-        var glossaryHints = GetGlossaryEntries(onlyTranslated: true, limit: 2000)
-            .Select(e => new GlossaryHint(e.Table, e.Original, e.Translation))
-            .ToList();
+        var glossaryHints = includeGlossaryChecks
+            ? GetGlossaryEntries(onlyTranslated: true, limit: 2000)
+                .Select(e => new GlossaryHint(e.Table, e.Original, e.Translation))
+                .ToList()
+            : [];
 
         int checkedCount = 0;
         int errorCount = 0;
@@ -406,7 +410,8 @@ public sealed partial class SqliteStore
             string cmdKind = reader.GetString(6);
 
             var found = TranslationLinter.LintOccurrence(
-                orig, trans, cmdKind, maxPrintCWidth, hash, relFile, funcName, lineNo, glossaryHints);
+                orig, trans, cmdKind, maxPrintCWidth, hash, relFile, funcName, lineNo, glossaryHints,
+                includeFormatChecks, includeGlossaryChecks);
 
             foreach (var issue in found)
             {

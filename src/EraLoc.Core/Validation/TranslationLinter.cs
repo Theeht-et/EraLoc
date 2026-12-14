@@ -255,10 +255,14 @@ public static class TranslationLinter
         string? relFile = null,
         string? funcName = null,
         int lineNo = 0,
-        IReadOnlyList<GlossaryHint>? glossaryHints = null)
+        IReadOnlyList<GlossaryHint>? glossaryHints = null,
+        bool includeFormatChecks = true,
+        bool includeGlossaryChecks = true)
     {
-        var issues = new List<LintIssue>(ValidateFormat(
-            original, translation, commandKind, textHash, relFile, funcName, lineNo));
+        var issues = includeFormatChecks
+            ? new List<LintIssue>(ValidateFormat(
+                original, translation, commandKind, textHash, relFile, funcName, lineNo))
+            : new List<LintIssue>();
 
         if (string.IsNullOrEmpty(translation))
             return issues;
@@ -302,7 +306,7 @@ public static class TranslationLinter
             }
         }
 
-        if (glossaryHints is { Count: > 0 })
+        if (includeGlossaryChecks && glossaryHints is { Count: > 0 })
         {
             issues.AddRange(CheckGlossaryConsistency(
                 original, translation, glossaryHints, commandKind, textHash, relFile, funcName, lineNo));
@@ -344,7 +348,7 @@ public static class TranslationLinter
             .Where(h => !string.IsNullOrWhiteSpace(h.Original)
                         && !string.IsNullOrWhiteSpace(h.Translation)
                         && !string.Equals(h.Original, h.Translation, StringComparison.Ordinal)
-                        && (h.Original.Length >= 2 || h.Original.Any(c => c > 0x7F)))
+                        && IsGlossaryTermEligible(h.Original))
             .GroupBy(h => h.Original, StringComparer.Ordinal)
             .Select(g => g.First())
             .OrderByDescending(h => h.Original.Length)
@@ -377,6 +381,20 @@ public static class TranslationLinter
         }
 
         return issues;
+    }
+
+    private static bool IsGlossaryTermEligible(string original)
+    {
+        if (original.Length < 2)
+            return false;
+
+        // 纯假名短词（如 アナ、キス、あなた）在日文句子中极易作为普通词子串误报，至少需要 4 个字符；
+        // 含汉字或其它非假名字符的 2+ 字词条仍正常参与术语一致性检查。
+        bool allKana = original.All(c =>
+            (c >= '぀' && c <= 'ゟ') ||
+            (c >= '゠' && c <= 'ヿ') ||
+            c == 'ー');
+        return !allKana || original.Length >= 4;
     }
 
     private static string ExtractStaticForGlossary(string text, string? commandKind)
