@@ -97,6 +97,7 @@ public sealed partial class McpServer
                 "eraloc_stats" => CallStats(args),
                 "eraloc_next_ir" => CallNextIr(args),
                 "eraloc_commit_ir" => CallCommitIr(args),
+                "eraloc_auto_translate" => CallAutoTranslate(args),
                 "eraloc_export" => CallExport(args),
                 "eraloc_apply" => CallApply(args),
                 "eraloc_glossary_list" => CallGlossaryList(args),
@@ -204,6 +205,59 @@ public sealed partial class McpServer
         using var store = new SqliteStore(dbPath);
         var proto = new PrunedIrProtocol();
         return proto.CommitIr(store, batchId, aiJson, allowPartial);
+    }
+
+    private object CallAutoTranslate(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        var tier = HostWorkflows.ParseOptionalTranslationTier(args["tier"]?.GetValue<string>(), "tier")
+            ?? TranslationTier.L1_CoreSkeleton;
+        string? filePrefix = args["filePrefix"]?.GetValue<string>();
+        int maxChars = args["maxChars"]?.GetValue<int>() ?? AgentTranslationDefaults.DefaultMaxChunkChars;
+        int maxEntries = args["maxEntries"]?.GetValue<int>() ?? AgentTranslationDefaults.DefaultMaxChunkEntries;
+        int maxChunks = args["maxChunks"]?.GetValue<int>() ?? 0;
+        int concurrency = args["concurrency"]?.GetValue<int>() ?? 3;
+        bool csvFirst = args["csvFirst"]?.GetValue<bool>() ?? true;
+        int leaseSeconds = args["leaseSeconds"]?.GetValue<int>() ?? 600;
+        bool dryRun = args["dryRun"]?.GetValue<bool>() ?? false;
+
+        string apiBase = args["apiBase"]?.GetValue<string>()
+            ?? Environment.GetEnvironmentVariable("ERALOC_API_BASE")
+            ?? Environment.GetEnvironmentVariable("OPENAI_API_BASE")
+            ?? "https://api.openai.com/v1";
+        string? apiKey = args["apiKey"]?.GetValue<string>()
+            ?? Environment.GetEnvironmentVariable("ERALOC_API_KEY")
+            ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+        string model = args["model"]?.GetValue<string>()
+            ?? Environment.GetEnvironmentVariable("ERALOC_MODEL")
+            ?? Environment.GetEnvironmentVariable("OPENAI_MODEL")
+            ?? "gpt-4o-mini";
+
+        if (!dryRun && string.IsNullOrWhiteSpace(apiKey) && apiBase.Contains("openai.com", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Missing API key. Pass apiKey or set ERALOC_API_KEY / OPENAI_API_KEY (or use dryRun: true).");
+
+        using var store = new SqliteStore(dbPath);
+        using var llm = dryRun ? null : new OpenAiCompatibleLlmClient(apiBase, apiKey ?? "", model);
+        var translator = new BatchTranslator(store, llm);
+        var report = translator.RunAsync(new BatchTranslateOptions(
+            Tier: tier,
+            MaxChars: maxChars,
+            MaxEntries: maxEntries,
+            MaxChunks: maxChunks,
+            Concurrency: concurrency,
+            CsvFirst: csvFirst,
+            DryRun: dryRun,
+            FilePrefix: filePrefix,
+            LeaseSeconds: leaseSeconds
+        )).GetAwaiter().GetResult();
+
+        return new
+        {
+            ok = !report.StoppedDueToZeroProgress,
+            dbPath,
+            model = dryRun ? null : model,
+            report
+        };
     }
 
     private object CallExport(JsonObject args)
