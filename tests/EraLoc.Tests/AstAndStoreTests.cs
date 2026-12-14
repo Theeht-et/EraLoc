@@ -755,12 +755,14 @@ public sealed class AstAndStoreTests
                 root,
                 outDir,
                 store.GetWriteBackOccurrences(),
-                new WriteBackOptions(PreserveCsvIdentifiers: true));
+                new WriteBackOptions());
 
             Assert.Equal(0, wbReport.SkippedOccurrences);
+            Assert.Equal(1, wbReport.GeneratedAliasFiles);
 
-            // Core identifier tables remain Japanese so TALENT:処女 never breaks, while GameBase/Chara/Str are localized
-            Assert.Contains("0,処女", File.ReadAllText(Path.Combine(outDir, "CSV", "Talent.csv")));
+            // Core identifier tables are localized with .als sidecars keeping Japanese keys so TALENT:処女 never breaks
+            Assert.Contains("0,处女", File.ReadAllText(Path.Combine(outDir, "CSV", "Talent.csv")));
+            Assert.Contains("0,処女", File.ReadAllText(Path.Combine(outDir, "CSV", "Talent.als")));
             Assert.Contains("タイトル,测试游戏", File.ReadAllText(Path.Combine(outDir, "CSV", "GameBase.csv")));
             Assert.Contains("名前,博丽灵梦", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara0.csv")));
             Assert.Contains("呼び名,灵梦", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara0.csv")));
