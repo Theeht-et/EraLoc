@@ -129,22 +129,9 @@ public sealed record WriteBackOccurrence(
     string Translation
 );
 
-public enum CsvWriteBackMode
-{
-    PreserveOriginal = 0,
-    AliasSidecar = 1,
-    OverwriteRaw = 2
-}
-
 public sealed record WriteBackOptions(
-    bool PreserveCsvIdentifiers = true,
-    bool CompensateAlignmentPadding = false,
-    CsvWriteBackMode? CsvMode = null
-)
-{
-    public CsvWriteBackMode EffectiveCsvMode =>
-        CsvMode ?? (PreserveCsvIdentifiers ? CsvWriteBackMode.PreserveOriginal : CsvWriteBackMode.OverwriteRaw);
-}
+    bool CompensateAlignmentPadding = false
+);
 
 public sealed record WriteBackSkippedItem(
     string RelFile,

@@ -24,9 +24,7 @@ public static class ApplyWorkflow
         string gameDir,
         string outDir,
         string dbPath,
-        bool preserveCsvIdentifiers = true,
-        bool verify = false,
-        CsvWriteBackMode? csvMode = null)
+        bool verify = false)
     {
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string fullGame = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -38,9 +36,6 @@ public static class ApplyWorkflow
                 $"outDir ('{outDir}') cannot be a subdirectory inside gameDir ('{gameDir}'). Choose a sibling or separate output directory.");
         }
 
-        CsvWriteBackMode effectiveCsvMode = csvMode
-            ?? (preserveCsvIdentifiers ? CsvWriteBackMode.AliasSidecar : CsvWriteBackMode.OverwriteRaw);
-
         var emueraConfig = EmueraConfigReader.ReadFromDirectory(gameDir);
 
         using var store = new SqliteStore(dbPath);
@@ -49,10 +44,7 @@ public static class ApplyWorkflow
             gameDir,
             outDir,
             occurrences,
-            new WriteBackOptions(
-                PreserveCsvIdentifiers: preserveCsvIdentifiers,
-                CompensateAlignmentPadding: true,
-                CsvMode: effectiveCsvMode));
+            new WriteBackOptions(CompensateAlignmentPadding: true));
 
         if (report.AppliedOccurrences > 0 && EmueraConfigReader.IsJapaneseDefaultFont(emueraConfig.FontName))
         {
