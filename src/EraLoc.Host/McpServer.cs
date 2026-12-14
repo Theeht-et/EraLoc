@@ -99,8 +99,6 @@ public sealed partial class McpServer
                 "eraloc_commit_ir" => CallCommitIr(args),
                 "eraloc_export" => CallExport(args),
                 "eraloc_apply" => CallApply(args),
-                "eraloc_verify" => CallVerify(args),
-                "eraloc_lint" => CallLint(args),
                 "eraloc_glossary_list" => CallGlossaryList(args),
                 "eraloc_glossary_seed" => CallGlossarySeed(args),
                 "eraloc_glossary_upsert" => CallGlossaryUpsert(args),
@@ -224,27 +222,7 @@ public sealed partial class McpServer
         string outDir = args["outDir"]?.GetValue<string>()
             ?? throw new ArgumentException("Missing required argument: outDir");
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
-        bool verify = args["verify"]?.GetValue<bool>() ?? false;
-        return ApplyWorkflow.Execute(gameDir, outDir, dbPath, verify);
-    }
-
-    private object CallVerify(JsonObject args)
-    {
-        string gameDir = args["gameDir"]?.GetValue<string>()
-            ?? throw new ArgumentException("Missing required argument: gameDir");
-        string? baselineDir = args["baselineDir"]?.GetValue<string>();
-        return HostWorkflows.Verify(gameDir, baselineDir);
-    }
-
-    private object CallLint(JsonObject args)
-    {
-        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
-        int maxPrintCWidth = args["maxPrintCWidth"]?.GetValue<int>() ?? TranslationLinter.DefaultMaxPrintCWidth;
-        int limit = args["limit"]?.GetValue<int>() ?? 200;
-
-        using var store = new SqliteStore(dbPath);
-        var report = store.LintTranslations(maxPrintCWidth, limit);
-        return new { ok = report.ErrorCount == 0, dbPath, report };
+        return ApplyWorkflow.Execute(gameDir, outDir, dbPath);
     }
 
     private object CallGlossaryList(JsonObject args)

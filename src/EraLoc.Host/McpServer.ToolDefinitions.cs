@@ -86,7 +86,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_apply",
-            description = "Write translated entries back to a new output directory using exact UTF-8 spans. Core identifier CSVs (Abl/Talent/Train/Item/etc.) are always translated with .als sidecar alias files keeping Japanese keys for emuera.em compatibility; optionally run EmueraVerifier baseline diff.",
+            description = "Write translated entries back to a new output directory using exact UTF-8 spans. Core identifier CSVs (Abl/Talent/Train/Item/etc.) are always translated with .als sidecar alias files keeping Japanese keys for emuera.em compatibility.",
             inputSchema = new
             {
                 type = "object",
@@ -94,40 +94,9 @@ public sealed partial class McpServer
                 {
                     gameDir = new { type = "string", description = "Original source game directory." },
                     outDir = new { type = "string", description = "Target output directory (must differ from gameDir)." },
-                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
-                    verify = new { type = "boolean", description = "Run headless EmueraVerifier baseline diff on outDir against gameDir after write-back (default false)." }
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." }
                 },
                 required = new[] { "gameDir", "outDir" }
-            }
-        },
-        new
-        {
-            name = "eraloc_verify",
-            description = "Run standalone headless EmueraAnalyzer static verification on a game directory (prefer eraloc_test for routine testing; use this only for targeted static diagnostics).",
-            inputSchema = new
-            {
-                type = "object",
-                properties = new
-                {
-                    gameDir = new { type = "string", description = "Target game directory to verify." },
-                    baselineDir = new { type = "string", description = "Optional original unpatched game directory for baseline diffing." }
-                },
-                required = new[] { "gameDir" }
-            }
-        },
-        new
-        {
-            name = "eraloc_lint",
-            description = "Run standalone SQLite translation linter (prefer eraloc_test for routine testing; use this for targeted lint-only checks).",
-            inputSchema = new
-            {
-                type = "object",
-                properties = new
-                {
-                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
-                    maxPrintCWidth = new { type = "integer", description = "Max half-width char width for PRINTC/PRINTLC/PRINTBUTTONC entries (default 28)." },
-                    limit = new { type = "integer", description = "Maximum lint issues to return (default 200)." }
-                }
             }
         },
         new
