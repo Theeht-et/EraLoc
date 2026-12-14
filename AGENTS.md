@@ -60,18 +60,20 @@ For each chunk:
 
 ---
 
-## 3. Phase 3: Lint, Write-Back & Baseline Verification
+## 3. Phase 3: Write-Back & Unified Tiered Verification
 
-1. **Static Lint**:
-   - MCP: `eraloc_lint` (`dbPath`)
-   - CLI: `dotnet run --project src/EraTrans.Host -- lint --db eraloc.db`
-   - Fix any `PRINTC_OVERFLOW` or formatting warnings before export.
-2. **Apply Write-Back & Verify**:
-   - MCP: `eraloc_apply` with `{"gameDir": "<source-game>", "outDir": "<output-dir>", "dbPath": "eraloc.db", "verify": true}`
-   - CLI: `dotnet run --project src/EraTrans.Host -- apply --game "<source-game>" --out "<output-dir>" --db eraloc.db --verify`
-   - `apply --verify` automatically runs baseline diffing against `<source-game>` and returns `newLevel2`, `newLevel3`, `newDiagnostics`, `PreservedCsvOccurrences` (core identifier CSVs like `Abl`/`Talent`/`Cstr` kept in Japanese for script safety), plus structured `SkippedItems` (with `Reason` and `Hint`) if any occurrence could not be patched.
-   - You can also re-run standalone baseline diff verification anytime:
-     CLI: `dotnet run --project src/EraTrans.Host -- verify --game "<output-dir>" --baseline "<source-game>"`
-   - Run a zero-config runtime smoke test after write-back via `eraloc_run_batch` (`{"gameDir": "<output-dir>", "smoke": true}` or omitting `cases`).
+1. **Apply Write-Back**:
+   - MCP: `eraloc_apply` with `{"gameDir": "<source-game>", "outDir": "<output-dir>", "dbPath": "eraloc.db"}` (optionally pass `"verify": true` for fast incremental static baseline check).
+   - CLI: `dotnet run --project src/EraTrans.Host -- apply --game "<source-game>" --out "<output-dir>" --db eraloc.db`
+   - By default (`csvMode: "AliasSidecar"`), core identifier CSVs (`Abl`, `Talent`, `Item`, `Chara*`, etc.) are written in the target language while generating `.als` Japanese alias sidecar files for `emuera.em` script compatibility (with `PreserveOriginal` / `OverwriteRaw` available via `--csv-mode`). Returns structured `SkippedItems` (with `Reason` and `Hint`) if any occurrence could not be patched.
+2. **Unified Tiered Testing (`eraloc_test` / `eraloc test`)**:
+   - Prefer `eraloc_test` as the single entry point for routine verification:
+     - MCP: `eraloc_test` with `{"gameDir": "<output-dir>", "baselineDir": "<source-game>", "dbPath": "eraloc.db", "profile": "standard"}`
+     - CLI: `dotnet run --project src/EraTrans.Host -- test --game "<output-dir>" --baseline "<source-game>" --db eraloc.db --profile standard`
+   - Profiles:
+     - `fast`: DB lint + incremental static baseline diff + title runtime smoke test.
+     - `standard` (default): `+` DB-targeted translated function probing, `HTML_PRINT` validation, auto-explore button steps, residual Japanese check, and translated-line coverage cross-check.
+     - `full`: `+` full-project static baseline verification and unextracted Japanese ERB scan.
+   - For custom test cases (`varOverrides`, `forcedRand`) or testing `overlay.json`, use `eraloc_run_batch` (`run-batch`); `eraloc_lint`, `eraloc_verify`, and `eraloc_scan_unextracted` remain available for targeted single-stage debugging.
 3. **Overlay Pack Export (Optional)**:
    - MCP: `eraloc_export` (`outPath: "overlay.json"`).
