@@ -63,7 +63,7 @@ For each chunk:
 ## 3. Phase 3: Write-Back & Unified Tiered Verification
 
 1. **Apply Write-Back**:
-   - MCP: `eraloc_apply` with `{"gameDir": "<source-game>", "outDir": "<output-dir>", "dbPath": "eraloc.db"}` (optionally pass `"verify": true` for fast incremental static baseline check).
+   - MCP: `eraloc_apply` with `{"gameDir": "<source-game>", "outDir": "<output-dir>", "dbPath": "eraloc.db"}`.
    - CLI: `dotnet run --project src/EraLoc.Host -- apply --game "<source-game>" --out "<output-dir>" --db eraloc.db`
    - By default (`csvMode: "AliasSidecar"`), core identifier CSVs (`Abl`, `Talent`, `Item`, `Chara*`, etc.) are written in the target language while generating `.als` Japanese alias sidecar files for `emuera.em` script compatibility (with `PreserveOriginal` / `OverwriteRaw` available via `--csv-mode`). Returns structured `SkippedItems` (with `Reason` and `Hint`) if any occurrence could not be patched.
 2. **Unified Tiered Testing (`eraloc_test` / `eraloc test`)**:
@@ -74,6 +74,6 @@ For each chunk:
      - `fast`: DB lint + incremental static baseline diff + title runtime smoke test.
      - `standard` (default): `+` DB-targeted translated function probing, `HTML_PRINT` validation, auto-explore button steps, residual Japanese check, and translated-line coverage cross-check.
      - `full`: `+` full-project static baseline verification and unextracted Japanese ERB scan.
-   - For custom test cases (`varOverrides`, `forcedRand`) or testing `overlay.json`, use `eraloc_run_batch` (`run-batch`); `eraloc_lint`, `eraloc_verify`, and `eraloc_scan_unextracted` remain available for targeted single-stage debugging.
+   - For custom test cases (`varOverrides`, `forcedRand`) or testing `overlay.json`, use `eraloc_run_batch` (`run-batch`); `eraloc_scan_unextracted` remains available for targeted unextracted Japanese scanning.
 3. **Overlay Pack Export (Optional)**:
    - MCP: `eraloc_export` (`outPath: "overlay.json"`).
