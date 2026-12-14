@@ -92,11 +92,11 @@ public sealed class HeadlessRuntimeSessionTests
 
             File.WriteAllText(Path.Combine(tmpDir, "ERB", "MAIN.ERB"), """
                 @SYSTEM_TITLE
-                WINDOW_TITLE = "自定义标题"
+                WINDOW_TITLE '= "自定义标题"
                 HTML_PRINT_ISLAND "<button value='100'>[100] 岛内按钮</button>"
                 INPUT
                 IF RESULT == 100
-                    CLEAR_HTML_ISLAND
+                    HTML_PRINT_ISLAND_CLEAR
                     PRINTL 收到岛内按钮
                 ENDIF
                 INPUT
