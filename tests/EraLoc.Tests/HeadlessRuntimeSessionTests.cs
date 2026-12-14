@@ -78,4 +78,50 @@ public sealed class HeadlessRuntimeSessionTests
         }
     }
 
+    [Fact]
+    public void HeadlessRuntimeSession_Tracks_HtmlIsland_And_WindowTitle_Stubs()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"era_headless_stubs_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(tmpDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(tmpDir, "ERB"));
+
+        try
+        {
+            File.WriteAllText(Path.Combine(tmpDir, "CSV", "GAMEBASE.CSV"),
+                "コード,1\nバージョン,1000\nタイトル,StubTest\n");
+
+            File.WriteAllText(Path.Combine(tmpDir, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                WINDOW_TITLE = "自定义标题"
+                HTML_PRINT_ISLAND "<button value='100'>[100] 岛内按钮</button>"
+                INPUT
+                IF RESULT == 100
+                    CLEAR_HTML_ISLAND
+                    PRINTL 收到岛内按钮
+                ENDIF
+                INPUT
+                QUIT
+                """);
+
+            using var session = new HeadlessRuntimeSession();
+            Assert.True(session.Initialize(tmpDir));
+
+            var step1 = session.BeginTitle();
+            Assert.Empty(step1.Errors);
+            Assert.True(step1.IsWaitingForInput);
+            Assert.Equal("自定义标题", session.WindowTitle);
+            Assert.Single(session.HtmlIslands);
+            Assert.Contains(step1.Buttons, b => b.Value == "100" && b.Text == "[100] 岛内按钮");
+
+            var step2 = session.SendInteger(100);
+            Assert.Empty(step2.Errors);
+            Assert.Empty(session.HtmlIslands);
+            Assert.Contains(step2.OutputLines, l => l.Contains("收到岛内按钮"));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
 }
