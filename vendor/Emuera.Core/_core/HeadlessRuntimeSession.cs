@@ -52,11 +52,6 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
     public List<HeadlessButton> Buttons { get; } = [];
     public List<string> Errors { get; } = [];
     public List<string> HtmlIslands { get; } = [];
-    public List<string> PrintedImages { get; } = [];
-    public List<string> PrintedShapes { get; } = [];
-    public int CbgEntryCount => _cbgEntries.Count;
-    public bool HasCbgButtonMap => _cbgButtonMap != null;
-    public int BackgroundImageCount => _backgroundImages.Count;
     public InputRequest? PendingInput { get; private set; }
     public int WaitCount { get; private set; }
     public int InputCount { get; private set; }
@@ -103,8 +98,6 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
         Lines.Clear();
         Buttons.Clear();
         Errors.Clear();
-        PrintedImages.Clear();
-        PrintedShapes.Clear();
         PendingInput = null;
         WaitCount = 0;
         IsRunning = true;
@@ -259,17 +252,8 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
         HtmlIslands.Clear();
     }
 
-    public void PrintImg(string name, string nameb, string namem, MixedNum height, MixedNum width, MixedNum ypos)
-    {
-        if (!string.IsNullOrEmpty(name))
-            PrintedImages.Add(name);
-    }
-
-    public void PrintShape(string type, MixedNum[] param)
-    {
-        if (!string.IsNullOrEmpty(type))
-            PrintedShapes.Add(type);
-    }
+    public void PrintImg(string name, string nameb, string namem, MixedNum height, MixedNum width, MixedNum ypos) { }
+    public void PrintShape(string type, MixedNum[] param) { }
 
     public void NewLine()
     {
@@ -286,8 +270,6 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
         _lineCount = 0;
         Lines.Clear();
         Buttons.Clear();
-        PrintedImages.Clear();
-        PrintedShapes.Clear();
     }
 
     public void ClearDisplay()
@@ -295,8 +277,6 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
         _lineCount = 0;
         Lines.Clear();
         Buttons.Clear();
-        PrintedImages.Clear();
-        PrintedShapes.Clear();
     }
 
     public void ResetStyle() { }
@@ -565,11 +545,6 @@ public sealed partial class HeadlessRuntimeSession : IDisposable
 
     public string WindowTitle => _console?.GetWindowTitle() ?? string.Empty;
     public IReadOnlyList<string> HtmlIslands => _console?.HtmlIslands ?? (IReadOnlyList<string>)[];
-    public IReadOnlyList<string> PrintedImages => _console?.PrintedImages ?? (IReadOnlyList<string>)[];
-    public IReadOnlyList<string> PrintedShapes => _console?.PrintedShapes ?? (IReadOnlyList<string>)[];
-    public int CbgEntryCount => _console?.CbgEntryCount ?? 0;
-    public bool HasCbgButtonMap => _console?.HasCbgButtonMap ?? false;
-    public int BackgroundImageCount => _console?.BackgroundImageCount ?? 0;
 
     public int MeasureDisplayWidth(string text)
     {

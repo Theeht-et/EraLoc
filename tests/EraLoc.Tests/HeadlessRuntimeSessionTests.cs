@@ -79,7 +79,7 @@ public sealed class HeadlessRuntimeSessionTests
     }
 
     [Fact]
-    public void HeadlessRuntimeSession_Tracks_HtmlIsland_Shapes_And_WindowTitle_Stubs()
+    public void HeadlessRuntimeSession_Tracks_HtmlIsland_And_WindowTitle_Stubs()
     {
         string tmpDir = Path.Combine(Path.GetTempPath(), $"era_headless_stubs_{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(tmpDir, "CSV"));
@@ -94,8 +94,6 @@ public sealed class HeadlessRuntimeSessionTests
                 @SYSTEM_TITLE
                 WINDOW_TITLE = "自定义标题"
                 HTML_PRINT_ISLAND "<button value='100'>[100] 岛内按钮</button>"
-                PRINT_RECT 100
-                PRINT_SPACE 50
                 INPUT
                 IF RESULT == 100
                     CLEAR_HTML_ISLAND
@@ -114,8 +112,6 @@ public sealed class HeadlessRuntimeSessionTests
             Assert.Equal("自定义标题", session.WindowTitle);
             Assert.Single(session.HtmlIslands);
             Assert.Contains(step1.Buttons, b => b.Value == "100" && b.Text == "[100] 岛内按钮");
-            Assert.Contains("rect", session.PrintedShapes);
-            Assert.Contains("space", session.PrintedShapes);
 
             var step2 = session.SendInteger(100);
             Assert.Empty(step2.Errors);
