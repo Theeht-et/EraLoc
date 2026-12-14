@@ -28,12 +28,15 @@ public static class EmueraAnalyzer
 	private static bool encodingProviderRegistered;
 
 	public static AnalysisResult AnalyzeProject(string projectRoot, string target = null)
-		=> AnalyzeProjectInternal(projectRoot, target, null);
+		=> AnalyzeProjectInternal(projectRoot, target, null, null);
+
+	public static AnalysisResult AnalyzeFiles(string projectRoot, IReadOnlyList<string> targets)
+		=> AnalyzeProjectInternal(projectRoot, targets != null ? $"{targets.Count} files" : null, targets, null);
 
 	internal static AnalysisResult AnalyzeAndInspect(string projectRoot, Action<AnalysisResult, EProcess, LabelDictionary, ConstantData> onAnalyzed, string target = null)
-		=> AnalyzeProjectInternal(projectRoot, target, onAnalyzed);
+		=> AnalyzeProjectInternal(projectRoot, target, null, onAnalyzed);
 
-	private static AnalysisResult AnalyzeProjectInternal(string projectRoot, string target, Action<AnalysisResult, EProcess, LabelDictionary, ConstantData> onAnalyzed)
+	private static AnalysisResult AnalyzeProjectInternal(string projectRoot, string target, IReadOnlyList<string>? multiTargets, Action<AnalysisResult, EProcess, LabelDictionary, ConstantData> onAnalyzed)
 	{
 		if (string.IsNullOrWhiteSpace(projectRoot))
 			throw new ArgumentException("projectRoot is required", nameof(projectRoot));
@@ -73,7 +76,9 @@ public static class EmueraAnalyzer
 
 			// 解析目标：空=整个 erb 目录；否则指定文件/文件夹（仍带项目根 ERH/CSV 上下文）
 			Program.AnalysisMode = true;
-			List<string> files = ResolveTargets(target);
+			List<string> files = multiTargets != null && multiTargets.Count > 0
+				? ResolveMultiTargets(projectRoot, multiTargets)
+				: ResolveTargets(target);
 			Program.AnalysisFiles = files;
 
 			var console = new HeadlessConsole();
@@ -132,6 +137,31 @@ public static class EmueraAnalyzer
 				Preload.Clear();
 			}
 		}
+	}
+
+	private static List<string> ResolveMultiTargets(string projectRoot, IReadOnlyList<string> targets)
+	{
+		var result = new List<string>();
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (string t in targets)
+		{
+			if (string.IsNullOrWhiteSpace(t)) continue;
+			string combined = Path.IsPathRooted(t) ? t : Path.Combine(projectRoot, t.Replace('/', Path.DirectorySeparatorChar));
+			string resolved = CaseInsensitivePath.Resolve(combined);
+			if (File.Exists(resolved))
+			{
+				string full = Path.GetFullPath(resolved);
+				if (seen.Add(full)) result.Add(full);
+			}
+			else if (Directory.Exists(resolved))
+			{
+				foreach (string f in EnumerateErb(resolved))
+				{
+					if (seen.Add(f)) result.Add(f);
+				}
+			}
+		}
+		return result.Count > 0 ? result : EnumerateErb(Program.ErbDir);
 	}
 
 	private static List<string> ResolveTargets(string target)

@@ -27,7 +27,35 @@ public sealed class EmueraVerifier
 
         var targetRes = EmueraAnalyzer.AnalyzeProject(gameDirectory);
         var baseRes = EmueraAnalyzer.AnalyzeProject(baselineDirectory);
+        return BuildBaselineDiff(targetRes, baseRes, gameDirectory, baselineDirectory, sampleLimit);
+    }
 
+    public EmueraBaselineDiffReport VerifyTargetsWithBaseline(
+        string gameDirectory,
+        string baselineDirectory,
+        IReadOnlyList<string> relTargets,
+        int sampleLimit = 30)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory) || !Directory.Exists(gameDirectory))
+            throw new DirectoryNotFoundException($"Game directory not found: {gameDirectory}");
+        if (string.IsNullOrWhiteSpace(baselineDirectory) || !Directory.Exists(baselineDirectory))
+            throw new DirectoryNotFoundException($"Baseline directory not found: {baselineDirectory}");
+
+        if (relTargets == null || relTargets.Count == 0)
+            return VerifyWithBaseline(gameDirectory, baselineDirectory, sampleLimit);
+
+        var targetRes = EmueraAnalyzer.AnalyzeFiles(gameDirectory, relTargets);
+        var baseRes = EmueraAnalyzer.AnalyzeFiles(baselineDirectory, relTargets);
+        return BuildBaselineDiff(targetRes, baseRes, gameDirectory, baselineDirectory, sampleLimit);
+    }
+
+    private static EmueraBaselineDiffReport BuildBaselineDiff(
+        AnalysisResult targetRes,
+        AnalysisResult baseRes,
+        string gameDirectory,
+        string baselineDirectory,
+        int sampleLimit)
+    {
         var report = BuildReport(targetRes, sampleLimit);
         var baseline = BuildReport(baseRes, sampleLimit);
 
