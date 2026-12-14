@@ -25,7 +25,8 @@ public static class ApplyWorkflow
         string outDir,
         string dbPath,
         bool preserveCsvIdentifiers = true,
-        bool verify = false)
+        bool verify = false,
+        CsvWriteBackMode? csvMode = null)
     {
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string fullGame = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -37,6 +38,10 @@ public static class ApplyWorkflow
                 $"outDir ('{outDir}') cannot be a subdirectory inside gameDir ('{gameDir}'). Choose a sibling or separate output directory.");
         }
 
+        CsvWriteBackMode effectiveCsvMode = csvMode
+            ?? (preserveCsvIdentifiers ? CsvWriteBackMode.AliasSidecar : CsvWriteBackMode.OverwriteRaw);
+
+        var emueraConfig = EmueraConfigReader.ReadFromDirectory(gameDir);
 
         using var store = new SqliteStore(dbPath);
         var occurrences = store.GetWriteBackOccurrences();
@@ -44,9 +49,23 @@ public static class ApplyWorkflow
             gameDir,
             outDir,
             occurrences,
-            new WriteBackOptions(preserveCsvIdentifiers));
+            new WriteBackOptions(
+                PreserveCsvIdentifiers: preserveCsvIdentifiers,
+                CompensateAlignmentPadding: true,
+                CsvMode: effectiveCsvMode));
 
-        var lintReport = store.LintTranslations(maxIssues: AgentTranslationDefaults.DefaultLintLimit);
+        if (report.AppliedOccurrences > 0 && EmueraConfigReader.IsJapaneseDefaultFont(emueraConfig.FontName))
+        {
+            var updatedWarnings = report.Warnings.ToList();
+            updatedWarnings.Add(
+                $"emuera.config uses Japanese default font '{emueraConfig.FontName}'. Consider switching FontName to a Chinese monospace font if text alignment or glyph fallback issues appear.");
+            report = report with { Warnings = updatedWarnings };
+        }
+
+        int maxPrintCWidth = emueraConfig.PrintCLength ?? TranslationLinter.DefaultMaxPrintCWidth;
+        var lintReport = store.LintTranslations(
+            maxPrintCWidth: maxPrintCWidth,
+            maxIssues: AgentTranslationDefaults.DefaultLintLimit);
         EmueraBaselineDiffReport? verifyDiff = verify
             ? new EmueraVerifier().VerifyWithBaseline(outDir, gameDir)
             : null;

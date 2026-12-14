@@ -85,7 +85,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_apply",
-            description = "Write translated entries back to a new output directory using exact UTF-8 byte spans while preserving CSV identifiers by default, and optionally run EmueraVerifier baseline diff.",
+            description = "Write translated entries back to a new output directory using exact UTF-8 spans. By default, core identifier CSVs (Abl/Talent/Item/etc.) are translated via AliasSidecar (.als files keeping Japanese keys) for emuera.em compatibility; optionally run EmueraVerifier baseline diff.",
             inputSchema = new
             {
                 type = "object",
@@ -94,7 +94,8 @@ public sealed partial class McpServer
                     gameDir = new { type = "string", description = "Original source game directory." },
                     outDir = new { type = "string", description = "Target output directory (must differ from gameDir)." },
                     dbPath = new { type = "string", description = "Optional path to eraloc.db." },
-                    preserveCsvIdentifiers = new { type = "boolean", description = "Keep CSV identifiers (Abl/Talent/etc.) intact to prevent script breaks (default true)." },
+                    csvMode = new { type = "string", @enum = new[] { "AliasSidecar", "PreserveOriginal", "OverwriteRaw" }, description = "Core CSV write-back mode: AliasSidecar (default, writes translated CSV + .als Japanese alias), PreserveOriginal (keeps core CSV in Japanese), or OverwriteRaw." },
+                    preserveCsvIdentifiers = new { type = "boolean", description = "Legacy flag when csvMode is omitted: true defaults to AliasSidecar in ApplyWorkflow, false uses OverwriteRaw." },
                     verify = new { type = "boolean", description = "Run headless EmueraVerifier baseline diff on outDir against gameDir after write-back (default false)." }
                 },
                 required = new[] { "gameDir", "outDir" }

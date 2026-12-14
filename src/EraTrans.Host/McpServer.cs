@@ -223,7 +223,11 @@ public sealed partial class McpServer
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
         bool preserveCsvIds = args["preserveCsvIdentifiers"]?.GetValue<bool>() ?? true;
         bool verify = args["verify"]?.GetValue<bool>() ?? false;
-        return ApplyWorkflow.Execute(gameDir, outDir, dbPath, preserveCsvIds, verify);
+        CsvWriteBackMode? csvMode = args["csvMode"]?.GetValue<string>() is string modeStr &&
+                                    Enum.TryParse<CsvWriteBackMode>(modeStr, ignoreCase: true, out var parsedMode)
+            ? parsedMode
+            : null;
+        return ApplyWorkflow.Execute(gameDir, outDir, dbPath, preserveCsvIds, verify, csvMode);
     }
 
     private object CallVerify(JsonObject args)

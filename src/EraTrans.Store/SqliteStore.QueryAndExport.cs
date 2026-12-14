@@ -226,7 +226,7 @@ public sealed partial class SqliteStore
         }
         if (!string.IsNullOrWhiteSpace(relFile) || !string.IsNullOrWhiteSpace(funcName))
         {
-            var occWhere = new List<string> { "o.text_hash = t.text_hash" };
+            var occWhere = new List<string>();
             if (!string.IsNullOrWhiteSpace(relFile))
             {
                 occWhere.Add("o.rel_file LIKE $relFile ESCAPE '\\'");
@@ -239,7 +239,7 @@ public sealed partial class SqliteStore
                 string esc = funcName.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
                 AddParam("$funcName", $"%{esc}%");
             }
-            where.Add($"EXISTS (SELECT 1 FROM occurrences o WHERE {string.Join(" AND ", occWhere)})");
+            where.Add($"t.text_hash IN (SELECT o.text_hash FROM occurrences o WHERE {string.Join(" AND ", occWhere)})");
         }
 
         string whereClause = string.Join(" AND ", where);

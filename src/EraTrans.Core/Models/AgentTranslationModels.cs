@@ -129,10 +129,22 @@ public sealed record WriteBackOccurrence(
     string Translation
 );
 
+public enum CsvWriteBackMode
+{
+    PreserveOriginal = 0,
+    AliasSidecar = 1,
+    OverwriteRaw = 2
+}
+
 public sealed record WriteBackOptions(
     bool PreserveCsvIdentifiers = true,
-    bool CompensateAlignmentPadding = false
-);
+    bool CompensateAlignmentPadding = false,
+    CsvWriteBackMode? CsvMode = null
+)
+{
+    public CsvWriteBackMode EffectiveCsvMode =>
+        CsvMode ?? (PreserveCsvIdentifiers ? CsvWriteBackMode.PreserveOriginal : CsvWriteBackMode.OverwriteRaw);
+}
 
 public sealed record WriteBackSkippedItem(
     string RelFile,
@@ -153,7 +165,9 @@ public sealed record WriteBackReport(
     int SkippedOccurrences,
     IReadOnlyList<string> Warnings,
     IReadOnlyList<WriteBackSkippedItem>? SkippedItems = null,
-    int PreservedCsvOccurrences = 0
+    int PreservedCsvOccurrences = 0,
+    int GeneratedAliasFiles = 0,
+    int GeneratedAliasEntries = 0
 );
 
 public sealed record EmueraDiagnosticItem(
