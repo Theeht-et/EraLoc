@@ -13,7 +13,7 @@ When acting as a localization agent via the `eraloc` MCP server (configured in `
    dotnet test EraTrans.v2.sln --configuration Release
    ```
 2. Initialize (or refresh) the SQLite localization database from the target game directory:
-   - MCP: `eraloc_init` with `{"gameDir": "<path-to-game>", "dbPath": "eraloc.db"}`
+   - MCP: `eraloc_init` with `{"gameDir": "<path-to-game>", "dbPath": "eraloc.db"}` (auto-seeds matching terms and exact `Pending` entries from the built-in ERA dictionary unless `seedBuiltinGlossary: false`; use `eraloc_glossary_seed` on existing DBs)
    - CLI: `dotnet run --project src/EraTrans.Host -- init --game "<path-to-game>" --db eraloc.db`
 3. Inspect progress and existing glossary terms:
    - `eraloc_stats` (`dbPath`)
