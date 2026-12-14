@@ -20,11 +20,11 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - name: Restore
-        run: dotnet restore EraTrans.v2.sln
+        run: dotnet restore EraLoc.sln
       - name: Build
-        run: dotnet build EraTrans.v2.sln --no-restore --configuration Release
+        run: dotnet build EraLoc.sln --no-restore --configuration Release
       - name: Test
-        run: dotnet test EraTrans.v2.sln --no-build --configuration Release --verbosity normal
+        run: dotnet test EraLoc.sln --no-build --configuration Release --verbosity normal
 
   package-test:
     needs: build-and-test
@@ -48,7 +48,7 @@ jobs:
 
       - name: Publish single-file (no PDB)
         run: >
-          dotnet publish src/EraTrans.Host/EraTrans.Host.csproj
+          dotnet publish src/EraLoc.Host/EraLoc.Host.csproj
           -c Release
           -r ${{ matrix.rid }}
           --self-contained true
