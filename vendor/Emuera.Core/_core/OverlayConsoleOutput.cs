@@ -7,6 +7,8 @@ using static MinorShift.Emuera.Runtime.Utils.EvilMask.Utils;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace MinorShift.Emuera.GameView;
 
@@ -24,7 +26,82 @@ internal sealed class OverlayConsoleOutput : IConsoleOutput
 		_translate = translate ?? (static s => s);
 	}
 
+	private static readonly Regex HtmlTagRegex = new("<[^>]+>", RegexOptions.Compiled);
+	private static readonly Regex HtmlTitleAttrRegex = new(@"\btitle\s*=\s*(['""])(.*?)\1", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
 	private string Tr(string str) => string.IsNullOrEmpty(str) ? str : _translate(str);
+
+	private string TrHtml(string html)
+	{
+		if (string.IsNullOrEmpty(html))
+			return html;
+
+		string whole = Tr(html);
+		if (!string.Equals(whole, html, StringComparison.Ordinal))
+			return whole;
+
+		var matches = HtmlTagRegex.Matches(html);
+		if (matches.Count == 0)
+			return whole;
+
+		var sb = new StringBuilder(html.Length);
+		int pos = 0;
+		foreach (Match tagMatch in matches)
+		{
+			if (tagMatch.Index > pos)
+				AppendTranslatedSegment(sb, html.Substring(pos, tagMatch.Index - pos));
+
+			string tag = tagMatch.Value;
+			string translatedTag = HtmlTitleAttrRegex.Replace(tag, m =>
+			{
+				string quote = m.Groups[1].Value;
+				string attrVal = m.Groups[2].Value;
+				string translatedAttr = string.IsNullOrEmpty(attrVal) ? attrVal : Tr(attrVal);
+				return $"title={quote}{translatedAttr}{quote}";
+			});
+			sb.Append(translatedTag);
+			pos = tagMatch.Index + tagMatch.Length;
+		}
+
+		if (pos < html.Length)
+			AppendTranslatedSegment(sb, html.Substring(pos));
+
+		return sb.ToString();
+	}
+
+	private void AppendTranslatedSegment(StringBuilder sb, string text)
+	{
+		if (string.IsNullOrEmpty(text))
+			return;
+
+		string trimmed = text.Trim();
+		if (trimmed.Length == 0)
+		{
+			sb.Append(text);
+			return;
+		}
+
+		string translated = Tr(trimmed);
+		if (string.Equals(translated, trimmed, StringComparison.Ordinal))
+		{
+			sb.Append(text);
+			return;
+		}
+
+		int leadLen = 0;
+		while (leadLen < text.Length && char.IsWhiteSpace(text[leadLen]))
+			leadLen++;
+
+		int trailStart = text.Length;
+		while (trailStart > leadLen && char.IsWhiteSpace(text[trailStart - 1]))
+			trailStart--;
+
+		if (leadLen > 0)
+			sb.Append(text, 0, leadLen);
+		sb.Append(translated);
+		if (trailStart < text.Length)
+			sb.Append(text, trailStart, text.Length - trailStart);
+	}
 
 	public bool RunERBFromMemory { get => _inner.RunERBFromMemory; set => _inner.RunERBFromMemory = value; }
 	public bool IsRunning => _inner.IsRunning;
@@ -91,8 +168,8 @@ internal sealed class OverlayConsoleOutput : IConsoleOutput
 	public void PrintButton(string str, long p) => _inner.PrintButton(Tr(str), p);
 	public void PrintButtonC(string str, string p, bool isRight) => _inner.PrintButtonC(Tr(str), p, isRight);
 	public void PrintButtonC(string str, long p, bool isRight) => _inner.PrintButtonC(Tr(str), p, isRight);
-	public void PrintHtml(string str, bool toPrintBuffer) => _inner.PrintHtml(Tr(str), toPrintBuffer);
-	public void PrintHTMLIsland(string html) => _inner.PrintHTMLIsland(Tr(html));
+	public void PrintHtml(string str, bool toPrintBuffer) => _inner.PrintHtml(TrHtml(str), toPrintBuffer);
+	public void PrintHTMLIsland(string html) => _inner.PrintHTMLIsland(TrHtml(html));
 	public void ClearHTMLIsland() => _inner.ClearHTMLIsland();
 	public void PrintImg(string name, string nameb, string namem, MixedNum height, MixedNum width, MixedNum ypos) =>
 		_inner.PrintImg(name, nameb, namem, height, width, ypos);
