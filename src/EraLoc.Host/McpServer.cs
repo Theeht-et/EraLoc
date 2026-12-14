@@ -224,13 +224,8 @@ public sealed partial class McpServer
         string outDir = args["outDir"]?.GetValue<string>()
             ?? throw new ArgumentException("Missing required argument: outDir");
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
-        bool preserveCsvIds = args["preserveCsvIdentifiers"]?.GetValue<bool>() ?? true;
         bool verify = args["verify"]?.GetValue<bool>() ?? false;
-        CsvWriteBackMode? csvMode = args["csvMode"]?.GetValue<string>() is string modeStr &&
-                                    Enum.TryParse<CsvWriteBackMode>(modeStr, ignoreCase: true, out var parsedMode)
-            ? parsedMode
-            : null;
-        return ApplyWorkflow.Execute(gameDir, outDir, dbPath, preserveCsvIds, verify, csvMode);
+        return ApplyWorkflow.Execute(gameDir, outDir, dbPath, verify);
     }
 
     private object CallVerify(JsonObject args)

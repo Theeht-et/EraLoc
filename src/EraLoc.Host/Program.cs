@@ -90,9 +90,7 @@ public static class Program
                     GetArg("--game"),
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--out"),
-                    preserveCsvIdentifiers: !args.Contains("--raw-csv"),
-                    verify: args.Contains("--verify"),
-                    csvMode: ParseCliCsvMode(GetArg("--csv-mode"), args.Contains("--raw-csv"), args.Contains("--preserve-csv"))),
+                    verify: args.Contains("--verify")),
                 "query" => RunQuery(
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--file"),
@@ -324,14 +322,12 @@ public static class Program
         string? gameDir,
         string dbPath,
         string? outDir,
-        bool preserveCsvIdentifiers,
-        bool verify,
-        CsvWriteBackMode? csvMode = null)
+        bool verify)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         if (string.IsNullOrWhiteSpace(outDir)) return Fail("Missing --out <dir>");
 
-        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath, preserveCsvIdentifiers, verify, csvMode);
+        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath, verify);
         Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
         return result.Ok ? 0 : 2;
     }
@@ -578,19 +574,6 @@ public static class Program
         return 0;
     }
 
-    private static CsvWriteBackMode ParseCliCsvMode(string? rawMode, bool rawCsvFlag, bool preserveCsvFlag)
-    {
-        if (!string.IsNullOrWhiteSpace(rawMode))
-        {
-            if (Enum.TryParse<CsvWriteBackMode>(rawMode, ignoreCase: true, out var parsed))
-                return parsed;
-            throw new ArgumentException($"Invalid --csv-mode '{rawMode}'. Allowed: AliasSidecar, PreserveOriginal, OverwriteRaw.");
-        }
-        if (rawCsvFlag) return CsvWriteBackMode.OverwriteRaw;
-        if (preserveCsvFlag) return CsvWriteBackMode.PreserveOriginal;
-        return CsvWriteBackMode.AliasSidecar;
-    }
-
     private static int Fail(string error)
     {
         Console.WriteLine(JsonSerializer.Serialize(new { ok = false, error }, AgentTranslationDefaults.JsonOpts));
@@ -618,8 +601,8 @@ public static class Program
                         [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
-              apply     --game <dir> --db <path> --out <dir>  Write translations back (AliasSidecar .als by default)
-                        [--csv-mode AliasSidecar|PreserveOriginal|OverwriteRaw] [--raw-csv] [--preserve-csv] [--verify]
+              apply     --game <dir> --db <path> --out <dir>  Write translations back (core CSVs use .als sidecars)
+                        [--verify]
               test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]
                         [--max-funcs N] [--auto-explore N] [--preview] [--max-width N]  Unified tiered test engine
               verify    --game <dir> [--baseline <origDir>]  Standalone EmueraAnalyzer verification (prefer 'test')
