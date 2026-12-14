@@ -98,8 +98,14 @@ public sealed class SourceWriteBack
             string lineEnding = rawText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
             string[] lines = rawText.Replace("\r\n", "\n").Split('\n');
 
+            IReadOnlyList<WriteBackOccurrence> fileOccurrences = fileGroup.ToList();
+            if (options.CompensateAlignmentPadding && !fileGroup.Key.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+            {
+                fileOccurrences = AlignmentPaddingCompensator.CompensateFileOccurrences(lines, fileOccurrences);
+            }
+
             bool fileModified = false;
-            foreach (var lineGroup in fileGroup.GroupBy(o => o.LineNo))
+            foreach (var lineGroup in fileOccurrences.GroupBy(o => o.LineNo))
             {
                 int idx = lineGroup.Key - 1;
                 if (idx < 0 || idx >= lines.Length)
@@ -172,16 +178,7 @@ public sealed class SourceWriteBack
                     }
 
                     string finalTranslation = occ.Translation;
-                    int endPos = occ.SpanEnd;
-                    if (options.CompensateAlignmentPadding && !fileGroup.Key.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var (adjusted, consumedAfter) = AlignmentPaddingCompensator.CompensateSpan(
-                            line, occ.SpanStart, occ.SpanEnd, occ.Original, occ.Translation);
-                        finalTranslation = adjusted;
-                        endPos += consumedAfter;
-                    }
-
-                    line = string.Concat(line.AsSpan(0, occ.SpanStart), finalTranslation, line.AsSpan(endPos));
+                    line = string.Concat(line.AsSpan(0, occ.SpanStart), finalTranslation, line.AsSpan(occ.SpanEnd));
                     applied++;
                     fileModified = true;
 

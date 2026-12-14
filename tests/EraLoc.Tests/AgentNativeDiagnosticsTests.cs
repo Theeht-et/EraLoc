@@ -56,7 +56,7 @@ public sealed class AgentNativeDiagnosticsTests
             Assert.Equal(0, commitReport.RejectedCount);
 
             var defaultOpts = new WriteBackOptions();
-            Assert.False(defaultOpts.CompensateAlignmentPadding);
+            Assert.True(defaultOpts.CompensateAlignmentPadding);
 
             var wbReport = new SourceWriteBack().ApplyToDirectory(
                 root,
