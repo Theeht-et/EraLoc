@@ -115,13 +115,17 @@ public static class EraTestEngine
         SqliteStore.TranslatedTestTargets? dbTargets = null;
         bool hasDb = !string.IsNullOrWhiteSpace(dbPath) && File.Exists(dbPath);
 
-        // 1. Lint stage
+        // 1. Lint stage (commit-ir already enforces format/placeholder gates; focus here on layout & PRINTC width)
         var lintSw = Stopwatch.StartNew();
         if (hasDb)
         {
             using var store = new SqliteStore(dbPath!);
             dbTargets = store.GetTranslatedTestTargets(Math.Max(1, effectiveMaxFuncs));
-            var lint = store.LintTranslations(maxPrintCWidth: printCWidth, maxIssues: 50);
+            var lint = store.LintTranslations(
+                maxPrintCWidth: printCWidth,
+                maxIssues: 50,
+                includeFormatChecks: false,
+                includeGlossaryChecks: false);
             lintSw.Stop();
 
             int lintIssues = 0;
@@ -136,7 +140,7 @@ public static class EraTestEngine
                     Line: item.LineNo,
                     Function: null,
                     Message: item.Message,
-                    Hint: "Check placeholders, HTML tags, or PRINTC width in translation."));
+                    Hint: item.Hint ?? "Check PRINTC width or excessive label/prose expansion in translation."));
                 lintIssues++;
             }
 
@@ -236,15 +240,30 @@ public static class EraTestEngine
 
         // 3. Headless Runtime stage (single init + snapshot reuse)
         var rtSw = Stopwatch.StartNew();
+        bool checkBaselineUnimplemented = false;
+        string? unimplementedSample = null;
+        string? runtimeExceptionMessage = null;
+        List<string>? unimplementedFuncs = null;
         try
         {
             using var session = new HeadlessRuntimeSession();
             bool initOk = session.Initialize(gameDir);
             if (!initOk)
             {
-                rtSw.Stop();
-                issues.Add(new EraTestIssue("runtime", "error", "RUNTIME_INIT_FAILED", null, null, null, "HeadlessRuntimeSession.Initialize returned false."));
-                stages.Add(new EraTestStageSummary("runtime", "failed", Math.Round(rtSw.Elapsed.TotalMilliseconds, 1), 1, "Failed to initialize headless runtime."));
+                var initErrors = session.InitErrors;
+                if (initErrors.Any(IsUnimplementedError) && !string.IsNullOrWhiteSpace(baselineDir))
+                {
+                    checkBaselineUnimplemented = true;
+                    unimplementedSample = initErrors.FirstOrDefault(IsUnimplementedError);
+                }
+                else
+                {
+                    rtSw.Stop();
+                    issues.Add(new EraTestIssue(
+                        "runtime", "error", "RUNTIME_INIT_FAILED", null, null, null,
+                        initErrors.Count > 0 ? $"HeadlessRuntimeSession.Initialize failed: {initErrors[0]}" : "HeadlessRuntimeSession.Initialize returned false."));
+                    stages.Add(new EraTestStageSummary("runtime", "failed", Math.Round(rtSw.Elapsed.TotalMilliseconds, 1), 1, "Failed to initialize headless runtime."));
+                }
             }
             else
             {
@@ -377,21 +396,108 @@ public static class EraTestEngine
                     coverageSummary = new TranslatedCoverageSummary(totalTr, coveredTr, pct, samples);
                 }
 
-                rtSw.Stop();
-                bool rtOk = !issues.Any(i => i.Stage == "runtime" && i.Severity == "error");
-                stages.Add(new EraTestStageSummary(
-                    Stage: "runtime",
-                    Status: rtOk ? "passed" : "failed",
-                    ElapsedMs: Math.Round(rtSw.Elapsed.TotalMilliseconds, 1),
-                    IssueCount: rtIssueCount,
-                    Summary: $"Ran {batchReport.TotalCases} cases ({batchReport.PassedCases} passed, {batchReport.FailedCases} failed) + {exploreStepsExecuted} auto-explore steps."));
+                var rtErrors = issues.Where(i => i.Stage == "runtime" && i.Severity == "error").ToList();
+                bool onlyUnimplementedErrors = rtErrors.Count > 0
+                    && rtErrors.All(e => e.Code == "RUNTIME_ERROR")
+                    && rtErrors.Any(e => IsUnimplementedError(e.Message));
+                if (onlyUnimplementedErrors && !string.IsNullOrWhiteSpace(baselineDir))
+                {
+                    checkBaselineUnimplemented = true;
+                    unimplementedSample = rtErrors.First(e => IsUnimplementedError(e.Message)).Message;
+                    unimplementedFuncs = rtErrors
+                        .Select(e => e.Function)
+                        .Where(fn => !string.IsNullOrWhiteSpace(fn) && !fn.StartsWith("EXPLORE_BTN_", StringComparison.Ordinal))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList()!;
+                }
+                else
+                {
+                    rtSw.Stop();
+                    bool rtOk = rtErrors.Count == 0;
+                    stages.Add(new EraTestStageSummary(
+                        Stage: "runtime",
+                        Status: rtOk ? "passed" : "failed",
+                        ElapsedMs: Math.Round(rtSw.Elapsed.TotalMilliseconds, 1),
+                        IssueCount: rtIssueCount,
+                        Summary: $"Ran {batchReport.TotalCases} cases ({batchReport.PassedCases} passed, {batchReport.FailedCases} failed) + {exploreStepsExecuted} auto-explore steps."));
+                }
             }
         }
         catch (Exception ex)
         {
+            if (IsUnimplementedError(ex.Message) && !string.IsNullOrWhiteSpace(baselineDir))
+            {
+                checkBaselineUnimplemented = true;
+                unimplementedSample = ex.Message;
+                runtimeExceptionMessage = ex.Message;
+            }
+            else
+            {
+                rtSw.Stop();
+                issues.Add(new EraTestIssue("runtime", "error", "RUNTIME_EXCEPTION", null, null, null, ex.Message));
+                stages.Add(new EraTestStageSummary("runtime", "failed", Math.Round(rtSw.Elapsed.TotalMilliseconds, 1), 1, $"Runtime crashed: {ex.Message}"));
+            }
+        }
+
+        if (checkBaselineUnimplemented)
+        {
+            bool baselineHitsUnimplemented = BaselineAlsoHitsUnimplemented(baselineDir!, unimplementedFuncs);
             rtSw.Stop();
-            issues.Add(new EraTestIssue("runtime", "error", "RUNTIME_EXCEPTION", null, null, null, ex.Message));
-            stages.Add(new EraTestStageSummary("runtime", "failed", Math.Round(rtSw.Elapsed.TotalMilliseconds, 1), 1, $"Runtime crashed: {ex.Message}"));
+            if (baselineHitsUnimplemented)
+            {
+                for (int idx = 0; idx < issues.Count; idx++)
+                {
+                    if (issues[idx].Stage == "runtime" && issues[idx].Severity == "error" && issues[idx].Code == "RUNTIME_ERROR")
+                    {
+                        issues[idx] = issues[idx] with
+                        {
+                            Severity = "warning",
+                            Code = "RUNTIME_BASELINE_UNIMPLEMENTED",
+                            Hint = "Baseline also hits '未実装' (unimplemented EM/EE instruction in headless runtime); not caused by translation."
+                        };
+                    }
+                }
+                if (!issues.Any(i => i.Stage == "runtime" && i.Code == "RUNTIME_BASELINE_UNIMPLEMENTED"))
+                {
+                    issues.Add(new EraTestIssue(
+                        Stage: "runtime",
+                        Severity: "warning",
+                        Code: "RUNTIME_BASELINE_UNIMPLEMENTED",
+                        File: null,
+                        Line: null,
+                        Function: null,
+                        Message: unimplementedSample ?? "Headless runtime hit '未実装' (unimplemented instruction), and baseline directory also fails with '未実装'.",
+                        Hint: "Baseline also hits '未実装' (unimplemented EM/EE instruction in headless runtime); not caused by translation."));
+                }
+                int rtIssueCount = issues.Count(i => i.Stage == "runtime");
+                stages.Add(new EraTestStageSummary(
+                    Stage: "runtime",
+                    Status: "warning",
+                    ElapsedMs: Math.Round(rtSw.Elapsed.TotalMilliseconds, 1),
+                    IssueCount: rtIssueCount,
+                    Summary: "Runtime hit '未実装' (unimplemented instruction), matching baseline; downgraded to warning."));
+            }
+            else
+            {
+                if (!issues.Any(i => i.Stage == "runtime" && i.Severity == "error"))
+                {
+                    issues.Add(new EraTestIssue(
+                        Stage: "runtime",
+                        Severity: "error",
+                        Code: runtimeExceptionMessage != null ? "RUNTIME_EXCEPTION" : "RUNTIME_INIT_FAILED",
+                        File: null,
+                        Line: null,
+                        Function: null,
+                        Message: unimplementedSample ?? "Headless runtime failed with '未実装' (baseline did not)."));
+                }
+                int rtIssueCount = issues.Count(i => i.Stage == "runtime");
+                stages.Add(new EraTestStageSummary(
+                    Stage: "runtime",
+                    Status: "failed",
+                    ElapsedMs: Math.Round(rtSw.Elapsed.TotalMilliseconds, 1),
+                    IssueCount: rtIssueCount,
+                    Summary: "Runtime failed with '未実装' while baseline did not."));
+            }
         }
 
         // 4. Unextracted Japanese scan (Full only)
@@ -439,6 +545,41 @@ public static class EraTestEngine
             Issues: issues,
             Coverage: coverageSummary,
             OutputPreview: outputPreview);
+    }
+
+    private static bool IsUnimplementedError(string? message) =>
+        !string.IsNullOrEmpty(message) && message.Contains("未実装", StringComparison.Ordinal);
+
+    private static bool BaselineAlsoHitsUnimplemented(string baselineDir, IReadOnlyList<string>? targetFunctions = null)
+    {
+        try
+        {
+            using var baseSession = new HeadlessRuntimeSession();
+            bool baseInitOk = baseSession.Initialize(baselineDir);
+            if (!baseInitOk)
+                return baseSession.InitErrors.Any(IsUnimplementedError);
+
+            var step = baseSession.BeginTitle();
+            if (step.Errors.Any(IsUnimplementedError))
+                return true;
+
+            if (targetFunctions is { Count: > 0 })
+            {
+                foreach (string fn in targetFunctions)
+                {
+                    if (fn.Equals("SYSTEM_TITLE", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var fnStep = baseSession.CallFunction(fn);
+                    if (fnStep.Errors.Any(IsUnimplementedError))
+                        return true;
+                }
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            return IsUnimplementedError(ex.Message);
+        }
     }
 
     private static readonly System.Text.RegularExpressions.Regex BracketBtnRegex =

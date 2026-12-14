@@ -551,6 +551,7 @@ public sealed partial class HeadlessRuntimeSession : IDisposable
         }
     }
 
+    public IReadOnlyList<string> InitErrors => _console?.Errors.ToArray() ?? [];
     public string WindowTitle => _console?.GetWindowTitle() ?? string.Empty;
     public IReadOnlyList<string> HtmlIslands => _console?.HtmlIslands ?? (IReadOnlyList<string>)[];
 
