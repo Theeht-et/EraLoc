@@ -15,7 +15,8 @@ public sealed record InitWorkflowResult(
     [property: JsonPropertyName("occurrenceCount")] int OccurrenceCount,
     [property: JsonPropertyName("diagnostics")] ExtractionDiagnostics? Diagnostics,
     [property: JsonPropertyName("diff")] ExtractionDiffReport Diff,
-    [property: JsonPropertyName("stats")] ProjectStatsReport? Stats
+    [property: JsonPropertyName("stats")] ProjectStatsReport? Stats,
+    [property: JsonPropertyName("builtinGlossary")] BuiltinGlossarySeedReport? BuiltinGlossary = null
 );
 
 public sealed record VerifyWorkflowResult(
@@ -65,12 +66,15 @@ public static class HostWorkflows
         return parsed;
     }
 
-    public static InitWorkflowResult Init(string gameDir, string dbPath, bool includeStats = true)
+    public static InitWorkflowResult Init(string gameDir, string dbPath, bool includeStats = true, bool seedBuiltinGlossary = true)
     {
         using var store = new SqliteStore(dbPath);
         var callRules = store.GetCallRules();
         var bundle = new AstExtractor().ExtractFromGame(gameDir, callRules);
         var diff = store.SaveExtractionWithDiff(bundle);
+        var seeded = seedBuiltinGlossary
+            ? BuiltinGlossary.ApplyToStore(store, syncPendingCsv: true, syncPendingExact: true)
+            : null;
         var stats = includeStats ? store.GetStats() : null;
 
         return new InitWorkflowResult(
@@ -80,8 +84,15 @@ public static class HostWorkflows
             OccurrenceCount: bundle.Items.Count,
             Diagnostics: bundle.Diagnostics,
             Diff: diff,
-            Stats: stats
+            Stats: stats,
+            BuiltinGlossary: seeded
         );
+    }
+
+    public static BuiltinGlossarySeedReport SeedBuiltinGlossary(string dbPath, bool includeErbExact = true)
+    {
+        using var store = new SqliteStore(dbPath);
+        return BuiltinGlossary.ApplyToStore(store, syncPendingCsv: true, syncPendingExact: includeErbExact);
     }
 
     public static SetCallRulesWorkflowResult SetCallRules(

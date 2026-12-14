@@ -102,6 +102,7 @@ public sealed partial class McpServer
                 "eraloc_verify" => CallVerify(args),
                 "eraloc_lint" => CallLint(args),
                 "eraloc_glossary_list" => CallGlossaryList(args),
+                "eraloc_glossary_seed" => CallGlossarySeed(args),
                 "eraloc_glossary_upsert" => CallGlossaryUpsert(args),
                 "eraloc_release_batch" => CallReleaseBatch(args),
                 "eraloc_list_batches" => CallListBatches(args),
@@ -146,8 +147,9 @@ public sealed partial class McpServer
         string gameDir = args["gameDir"]?.GetValue<string>()
             ?? throw new ArgumentException("Missing required argument: gameDir");
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        bool seedBuiltinGlossary = args["seedBuiltinGlossary"]?.GetValue<bool>() ?? true;
 
-        return HostWorkflows.Init(gameDir, dbPath, includeStats: true);
+        return HostWorkflows.Init(gameDir, dbPath, includeStats: true, seedBuiltinGlossary: seedBuiltinGlossary);
     }
 
     private object CallStats(JsonObject args)
@@ -260,6 +262,14 @@ public sealed partial class McpServer
         using var store = new SqliteStore(dbPath);
         var entries = store.GetGlossaryEntries(table, onlyTranslated, limit);
         return new { ok = true, dbPath, count = entries.Count, entries };
+    }
+
+    private object CallGlossarySeed(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        bool includeErbExact = args["includeErbExact"]?.GetValue<bool>() ?? true;
+        var report = HostWorkflows.SeedBuiltinGlossary(dbPath, includeErbExact);
+        return new { ok = true, dbPath, report };
     }
 
     private object CallGlossaryUpsert(JsonObject args)

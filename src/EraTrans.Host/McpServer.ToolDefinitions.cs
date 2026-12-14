@@ -14,7 +14,8 @@ public sealed partial class McpServer
                 properties = new
                 {
                     gameDir = new { type = "string", description = "Path to the ERA game root directory (containing ERB/ and CSV/)." },
-                    dbPath = new { type = "string", description = "Optional path to eraloc.db." }
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
+                    seedBuiltinGlossary = new { type = "boolean", description = "Automatically pre-fill matching glossary terms and exact Pending texts from the built-in ERA dictionary (default true)." }
                 },
                 required = new[] { "gameDir" }
             }
@@ -144,6 +145,20 @@ public sealed partial class McpServer
                     table = new { type = "string", description = "Optional table filter (e.g. ABL, TALENT, CHARA)." },
                     onlyTranslated = new { type = "boolean", description = "Only return terms that already have translations." },
                     limit = new { type = "integer", description = "Maximum entries to return (default 200)." }
+                }
+            }
+        },
+        new
+        {
+            name = "eraloc_glossary_seed",
+            description = "Seed matching terms and pre-translate exact Pending entries from the built-in ERA dictionary without overwriting existing or verified translations.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
+                    includeErbExact = new { type = "boolean", description = "Also pre-translate exact non-CSV (ERB/UI) Pending matches (default true)." }
                 }
             }
         },
