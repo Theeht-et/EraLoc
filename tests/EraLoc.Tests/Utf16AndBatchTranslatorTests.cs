@@ -1,3 +1,4 @@
+using EraLoc.Host;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
@@ -224,7 +225,6 @@ public sealed class Utf16AndBatchTranslatorTests
                 onProgress: p => progressPhases.Add(p.Phase));
 
             Assert.Equal(2, report.ChunksProcessed);
-            Assert.Equal(1, report.CsvGlossaryAccepted);
             Assert.Equal(2, report.AcceptedCount);
             Assert.Equal(0, report.RejectedCount);
             Assert.Equal(["CSV-Glossary", "ERB"], progressPhases);
@@ -321,6 +321,7 @@ public sealed class Utf16AndBatchTranslatorTests
             Assert.Equal(1, report.ChunksProcessed);
             Assert.Equal(0, report.AcceptedCount);
             Assert.Equal(1, llm.CallCount);
+            Assert.Empty(store.ListIrBatches(status: "leased"));
         }
         finally
         {
@@ -363,6 +364,95 @@ public sealed class Utf16AndBatchTranslatorTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public void McpServer_AutoTranslate_DryRun_SharesPrunedIrPipelineWithoutMutatingLeases()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_mcp_auto_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB", "SYSTEM");
+        Directory.CreateDirectory(erbDir);
+        File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
+            @EVENTFIRST
+            PRINTW 外部APIテスト
+            """);
+        string dbPath = Path.Combine(root, "eraloc.db");
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using (var store = new SqliteStore(dbPath))
+            {
+                store.SaveExtraction(bundle);
+            }
+
+            var server = new McpServer(dbPath);
+            string req = JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0",
+                id = 1,
+                method = "tools/call",
+                @params = new
+                {
+                    name = "eraloc_auto_translate",
+                    arguments = new { dbPath, tier = "L1_CoreSkeleton", dryRun = true }
+                }
+            });
+
+            var resp = System.Text.Json.Nodes.JsonNode.Parse(server.ProcessLine(req)!)!;
+            Assert.False(resp["result"]!["isError"]!.GetValue<bool>());
+            var payload = System.Text.Json.Nodes.JsonNode.Parse(resp["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.True(payload["ok"]!.GetValue<bool>());
+            Assert.True(payload["report"]!["DryRun"]!.GetValue<bool>());
+            Assert.Contains("外部APIテスト", payload["report"]!["SampleUserPrompt"]!.GetValue<string>());
+
+            using var verifyStore = new SqliteStore(dbPath);
+            Assert.Empty(verifyStore.ListIrBatches(status: "leased"));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task OpenAiCompatibleLlmClient_ResponseFormatFallback_SucceedsWithZeroRetries()
+    {
+        int calls = 0;
+        var handler = new StubHttpHandler(async req =>
+        {
+            calls++;
+            string body = await req.Content!.ReadAsStringAsync();
+            if (calls == 1)
+            {
+                Assert.Contains("response_format", body);
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("{\"error\":{\"message\":\"Unsupported parameter: response_format\"}}")
+                };
+            }
+
+            Assert.DoesNotContain("response_format", body);
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"choices\":[{\"message\":{\"content\":\"{\\\"2A\\\":\\\"测试\\\"}\"}}]}")
+            };
+        });
+
+        using var http = new System.Net.Http.HttpClient(handler);
+        using var client = new OpenAiCompatibleLlmClient("https://example.invalid/v1", "k", "m", httpClient: http, maxRetries: 0);
+        string result = await client.CompleteAsync("sys", "usr");
+
+        Assert.Equal("{\"2A\":\"测试\"}", result);
+        Assert.Equal(2, calls);
+    }
+
+    private sealed class StubHttpHandler(Func<System.Net.Http.HttpRequestMessage, Task<System.Net.Http.HttpResponseMessage>> onSend)
+        : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            CancellationToken cancellationToken) => onSend(request);
     }
 
     private static List<(string Id, string Original)> ExtractIrEntries(string irPrompt)

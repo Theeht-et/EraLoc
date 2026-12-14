@@ -84,7 +84,8 @@ public static class Program
                     maxChunks: int.TryParse(GetArg("--max-chunks"), out int tmch) ? tmch : 0,
                     concurrency: int.TryParse(GetArg("--concurrency"), out int tcon) ? tcon : 1,
                     csvFirst: !args.Contains("--no-csv-first"),
-                    dryRun: args.Contains("--dry-run")),
+                    dryRun: args.Contains("--dry-run"),
+                    filePrefix: GetArg("--file-prefix")),
                 "export" => RunExport(GetArg("--db") ?? "eraloc.db", GetArg("--out") ?? "overlay.json"),
                 "apply" => RunApply(
                     GetArg("--game"),
@@ -262,7 +263,8 @@ public static class Program
         int maxChunks,
         int concurrency,
         bool csvFirst,
-        bool dryRun)
+        bool dryRun,
+        string? filePrefix = null)
     {
         var tier = HostWorkflows.ParseOptionalTranslationTier(tierArg, "--tier")
             ?? TranslationTier.L1_CoreSkeleton;
@@ -283,7 +285,8 @@ public static class Program
             MaxChunks: maxChunks,
             Concurrency: concurrency,
             CsvFirst: csvFirst,
-            DryRun: dryRun
+            DryRun: dryRun,
+            FilePrefix: filePrefix
         );
 
         var progressLock = new object();
