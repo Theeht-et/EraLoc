@@ -156,4 +156,52 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
             try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
         }
     }
+
+    [Fact]
+    public void RenameCsv_IsSkippedFromExtractionAndPreservedOnWriteBack()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"eraloc_rename_{Guid.NewGuid():N}");
+        string outDir = Path.Combine(Path.GetTempPath(), $"eraloc_rename_out_{Guid.NewGuid():N}");
+        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_rename_db_{Guid.NewGuid():N}.db");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "CSV", "Chara"));
+            Directory.CreateDirectory(Path.Combine(root, "ERB"));
+            File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "タイトル,Test\n");
+            File.WriteAllText(Path.Combine(root, "CSV", "_Rename.csv"), "[[レイセン]],100\n");
+            File.WriteAllText(Path.Combine(root, "CSV", "Chara", "Chara100.csv"), "番号,100\n名前,レイセン\n");
+            File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), "@SYSTEM_TITLE\nPRINTL テスト\nRETURN\n");
+
+            var extract = new AstExtractor().ExtractFromGame(root);
+            using (var store = new SqliteStore(dbPath))
+            {
+                store.SaveExtraction(extract);
+                Assert.Equal(0, store.QueryTexts(relFile: "_Rename.csv", limit: 10).TotalMatched);
+                var items = store.QueryTexts(relFile: "Chara100.csv", limit: 10).Items;
+                var charaName = Assert.Single(items, i => i.Original == "レイセン");
+                store.CommitTranslations([new AgentCommitItem(charaName.TextHash, "铃仙", TextStage.Translated)]);
+            }
+
+            // Simulate legacy DB occurrence pointing to _Rename.csv
+            var writeBack = new SourceWriteBack().ApplyToDirectory(
+                root,
+                outDir,
+                [
+                    new WriteBackOccurrence("CSV/_Rename.csv", 1, 2, 6, "レイセン", "铃仙"),
+                    new WriteBackOccurrence("CSV/Chara/Chara100.csv", 2, 3, 7, "レイセン", "铃仙")
+                ],
+                new WriteBackOptions(PreserveCsvIdentifiers: true, CsvMode: CsvWriteBackMode.AliasSidecar));
+
+            Assert.Equal(1, writeBack.AppliedOccurrences);
+            Assert.Equal(1, writeBack.PreservedCsvOccurrences);
+            Assert.Equal("[[レイセン]],100\n", File.ReadAllText(Path.Combine(outDir, "CSV", "_Rename.csv")).Replace("\r\n", "\n"));
+            Assert.Contains("名前,铃仙", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara", "Chara100.csv")));
+        }
+        finally
+        {
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+            try { if (Directory.Exists(outDir)) Directory.Delete(outDir, true); } catch { }
+            try { if (File.Exists(dbPath)) File.Delete(dbPath); } catch { }
+        }
+    }
 }

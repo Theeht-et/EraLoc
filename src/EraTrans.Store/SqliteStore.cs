@@ -67,6 +67,7 @@ public sealed partial class SqliteStore : IDisposable
 
             CREATE INDEX IF NOT EXISTS idx_occ_func ON occurrences(func_name);
             CREATE INDEX IF NOT EXISTS idx_occ_file ON occurrences(rel_file);
+            CREATE INDEX IF NOT EXISTS idx_occ_hash ON occurrences(text_hash, rel_file, line_no);
             CREATE INDEX IF NOT EXISTS idx_texts_tier_stage ON texts(tier, stage);
 
             CREATE TABLE IF NOT EXISTS ir_batches (

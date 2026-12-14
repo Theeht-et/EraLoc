@@ -81,6 +81,17 @@ public sealed class SourceWriteBack
 
         foreach (var fileGroup in byFile)
         {
+            string stem = Path.GetFileNameWithoutExtension(fileGroup.Key);
+            if (stem.Equals("_RENAME", StringComparison.OrdinalIgnoreCase) ||
+                stem.Equals("_REPLACE", StringComparison.OrdinalIgnoreCase) ||
+                stem.Equals("VARIABLESIZE", StringComparison.OrdinalIgnoreCase))
+            {
+                int skipCount = fileGroup.Count();
+                preservedCsv += skipCount;
+                warnings.Add($"Preserved compile-time CSV config '{fileGroup.Key}' ({skipCount} occurrences skipped to keep macro/config keys intact).");
+                continue;
+            }
+
             string targetPath = Path.Combine(dstFull, fileGroup.Key.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(targetPath))
             {

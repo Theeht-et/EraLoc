@@ -8,7 +8,7 @@ internal static class CsvExtractor
 {
     private static readonly HashSet<string> SkippedCsvFiles = new(StringComparer.OrdinalIgnoreCase)
     {
-        "_REPLACE", "VARIABLESIZE", "_DEFAULT", "_FIXED"
+        "_REPLACE", "_RENAME", "VARIABLESIZE", "_DEFAULT", "_FIXED"
     };
 
     public static void ExtractCsvEntries(string gameDirectory, string csvRoot, List<ExtractedItem> outItems)
