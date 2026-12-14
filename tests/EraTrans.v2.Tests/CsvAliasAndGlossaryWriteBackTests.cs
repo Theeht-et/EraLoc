@@ -15,7 +15,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
     {
         string root = Path.Combine(Path.GetTempPath(), $"eraloc_als_test_{Guid.NewGuid():N}");
         string outDir = Path.Combine(Path.GetTempPath(), $"eraloc_als_out_{Guid.NewGuid():N}");
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_als_db_{Guid.NewGuid():N}.db");
+        string dbDir = Path.Combine(Path.GetTempPath(), $"eraloc_als_db_{Guid.NewGuid():N}"); Directory.CreateDirectory(dbDir); string dbPath = Path.Combine(dbDir, "eraloc.db");
         try
         {
             Directory.CreateDirectory(Path.Combine(root, "CSV"));
@@ -91,7 +91,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
         {
             try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
             try { if (Directory.Exists(outDir)) Directory.Delete(outDir, true); } catch { }
-            try { if (File.Exists(dbPath)) File.Delete(dbPath); } catch { }
+            try { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); if (Directory.Exists(dbDir)) Directory.Delete(dbDir, true); } catch { }
         }
     }
 
@@ -100,7 +100,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
     {
         string root = Path.Combine(Path.GetTempPath(), $"eraloc_glos_sync_{Guid.NewGuid():N}");
         string outDir = Path.Combine(Path.GetTempPath(), $"eraloc_glos_out_{Guid.NewGuid():N}");
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_glos_db_{Guid.NewGuid():N}.db");
+        string dbDir = Path.Combine(Path.GetTempPath(), $"eraloc_glos_db_{Guid.NewGuid():N}"); Directory.CreateDirectory(dbDir); string dbPath = Path.Combine(dbDir, "eraloc.db");
         try
         {
             Directory.CreateDirectory(Path.Combine(root, "CSV"));
@@ -131,7 +131,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
         {
             try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
             try { if (Directory.Exists(outDir)) Directory.Delete(outDir, true); } catch { }
-            try { if (File.Exists(dbPath)) File.Delete(dbPath); } catch { }
+            try { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); if (Directory.Exists(dbDir)) Directory.Delete(dbDir, true); } catch { }
         }
     }
 
@@ -162,7 +162,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
     {
         string root = Path.Combine(Path.GetTempPath(), $"eraloc_rename_{Guid.NewGuid():N}");
         string outDir = Path.Combine(Path.GetTempPath(), $"eraloc_rename_out_{Guid.NewGuid():N}");
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_rename_db_{Guid.NewGuid():N}.db");
+        string dbDir = Path.Combine(Path.GetTempPath(), $"eraloc_rename_db_{Guid.NewGuid():N}"); Directory.CreateDirectory(dbDir); string dbPath = Path.Combine(dbDir, "eraloc.db");
         try
         {
             Directory.CreateDirectory(Path.Combine(root, "CSV", "Chara"));
@@ -201,7 +201,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
         {
             try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
             try { if (Directory.Exists(outDir)) Directory.Delete(outDir, true); } catch { }
-            try { if (File.Exists(dbPath)) File.Delete(dbPath); } catch { }
+            try { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); if (Directory.Exists(dbDir)) Directory.Delete(dbDir, true); } catch { }
         }
     }
 }

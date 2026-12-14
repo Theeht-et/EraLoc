@@ -175,7 +175,8 @@ public sealed class EraDisplayWidthAndFormParserTests
     [Fact]
     public void SqliteStore_CommitTranslations_Allows_NonForm_PrintL_With_Literal_Percent()
     {
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_nonform_{Guid.NewGuid():N}.db");
+        using var scope = new TestTempScope("eraloc_nonform_");
+        string dbPath = scope.DbPath;
         try
         {
             using var store = new EraTrans.Store.SqliteStore(dbPath);
@@ -208,9 +209,6 @@ public sealed class EraDisplayWidthAndFormParserTests
             Assert.Equal(1, result.AcceptedCount);
             Assert.Equal(0, result.RejectedCount);
         }
-        finally
-        {
-            if (File.Exists(dbPath)) File.Delete(dbPath);
-        }
+        finally { }
     }
 }

@@ -75,7 +75,8 @@ public sealed class TranslationLinterTests
     [Fact]
     public void SqliteStore_Commit_Rejects_Format_Defects_And_LintTranslations_Reports_Overflow()
     {
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_lint_test_{Guid.NewGuid():N}.db");
+        using var scope = new TestTempScope("eraloc_lint_test_");
+        string dbPath = scope.DbPath;
         try
         {
             using var store = new SqliteStore(dbPath);
@@ -140,10 +141,7 @@ public sealed class TranslationLinterTests
             Assert.Equal("PRINTC_OVERFLOW", lint.Issues[0].Code);
             Assert.Equal("h_printc", lint.Issues[0].TextHash);
         }
-        finally
-        {
-            if (File.Exists(dbPath)) File.Delete(dbPath);
-        }
+        finally { }
     }
 
     [Fact]
@@ -152,7 +150,8 @@ public sealed class TranslationLinterTests
         var emptyIssues = TranslationLinter.ValidateCommit("テスト", "   ", "PRINTL");
         Assert.Contains(emptyIssues, i => i.Code == "EMPTY_TRANSLATION" && !string.IsNullOrWhiteSpace(i.Hint));
 
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_reject_meta_{Guid.NewGuid():N}.db");
+        using var scope = new TestTempScope("eraloc_reject_meta_");
+        string dbPath = scope.DbPath;
         try
         {
             using var store = new SqliteStore(dbPath);
@@ -195,10 +194,7 @@ public sealed class TranslationLinterTests
             Assert.Equal(1, ignored.AcceptedCount);
             Assert.Equal(0, ignored.RejectedCount);
         }
-        finally
-        {
-            if (File.Exists(dbPath)) File.Delete(dbPath);
-        }
+        finally { }
     }
 
     [Fact]
@@ -234,7 +230,8 @@ public sealed class TranslationLinterTests
         Assert.Empty(longestMatch);
 
         // 4. 集成到 SqliteStore.LintTranslations
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_glossary_lint_{Guid.NewGuid():N}.db");
+        using var scope2 = new TestTempScope("eraloc_glossary_lint_");
+        string dbPath = scope2.DbPath;
         try
         {
             using var store = new SqliteStore(dbPath);
@@ -266,9 +263,6 @@ public sealed class TranslationLinterTests
             Assert.Equal(1, report.WarningCount);
             Assert.Contains(report.Issues, i => i.Code == "GLOSSARY_INCONSISTENCY" && i.Severity == LintSeverity.Warning);
         }
-        finally
-        {
-            if (File.Exists(dbPath)) File.Delete(dbPath);
-        }
+        finally { }
     }
 }

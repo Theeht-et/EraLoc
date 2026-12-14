@@ -13,7 +13,8 @@ public class P2EvolutionAndSafetyTests
     [Fact]
     public void SaveExtractionWithDiff_ReportsAddedPreservedObsoleteAndTmCandidates()
     {
-        string dbPath = Path.Combine(Path.GetTempPath(), $"eraloc_p2_tm_{Guid.NewGuid():N}.db");
+        using var scope = new TestTempScope("eraloc_p2_tm_");
+        string dbPath = scope.DbPath;
         try
         {
             using var store = new SqliteStore(dbPath);
@@ -62,10 +63,7 @@ public class P2EvolutionAndSafetyTests
             Assert.Equal("今天天气也真好啊。", tm.MatchedTranslation);
             Assert.True(tm.Similarity >= 0.90);
         }
-        finally
-        {
-            if (File.Exists(dbPath)) File.Delete(dbPath);
-        }
+        finally { }
     }
 
     [Fact]
