@@ -59,7 +59,7 @@ public sealed class EraTestEngineTests
             store.CommitTranslations(commits);
         }
 
-        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath, verify: false);
+        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath);
         Assert.True(apply.Ok);
 
         var report = EraTestEngine.Run(
@@ -69,7 +69,7 @@ public sealed class EraTestEngineTests
             profile: EraTestProfile.Standard,
             includePreview: true);
 
-        Assert.True(report.Ok);
+        Assert.True(report.Ok, string.Join("; ", report.Issues.Select(i => $"{i.Stage}:{i.Severity}:{i.Code}:{i.Message}")));
         Assert.Equal("standard", report.Profile);
         Assert.Equal(0, report.ErrorCount);
         Assert.Equal(0, report.WarningCount);
@@ -126,7 +126,7 @@ public sealed class EraTestEngineTests
             store.CommitTranslations([new AgentCommitItem(item.TextHash, "你好", TextStage.Translated)]);
         }
 
-        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath, verify: false);
+        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath);
         Assert.True(apply.Ok);
 
         // 注入一条未提取的日文硬编码文本，验证 full 档位的 unextracted 扫描
@@ -189,7 +189,7 @@ public sealed class EraTestEngineTests
             store.CommitTranslations([new AgentCommitItem(item.TextHash, "你好", TextStage.Translated)]);
         }
 
-        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath, verify: true);
+        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath);
         Assert.True(apply.Ok);
 
         // 注入一个仅产生 Level 2 警告的未知预处理命令
@@ -201,10 +201,42 @@ public sealed class EraTestEngineTests
             dbPath: dbPath,
             profile: EraTestProfile.Standard);
 
-        Assert.True(report.Ok);
+        Assert.True(report.Ok, string.Join("; ", report.Issues.Select(i => $"{i.Stage}:{i.Severity}:{i.Code}:{i.Message}")));
         Assert.Equal(0, report.ErrorCount);
         Assert.True(report.WarningCount >= 1);
         var staticStage = Assert.Single(report.Stages, s => s.Stage == "static");
         Assert.Equal("warning", staticStage.Status);
+    }
+
+    [Fact]
+    public void StandardProfile_DowngradesRuntimeUnimplementedToWarning_WhenBaselineAlsoFails()
+    {
+        using var scope = new TestTempScope("eraloc_te_unimpl_");
+        string baseDir = scope.CreateSubDir("base");
+        string outDir = scope.CreateSubDir("out");
+
+        foreach (string dir in new[] { baseDir, outDir })
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "CSV"));
+            Directory.CreateDirectory(Path.Combine(dir, "ERB"));
+            File.WriteAllText(Path.Combine(dir, "CSV", "GameBase.csv"), "コード,1\nタイトル,TestGame\n");
+            File.WriteAllText(Path.Combine(dir, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                THROW 未実装の命令です
+                QUIT
+                """);
+        }
+
+        var report = EraTestEngine.Run(
+            gameDir: outDir,
+            baselineDir: baseDir,
+            profile: EraTestProfile.Standard);
+
+        Assert.True(report.Ok, string.Join("; ", report.Issues.Select(i => $"{i.Stage}:{i.Severity}:{i.Code}:{i.Message}")));
+        Assert.Equal(0, report.ErrorCount);
+        Assert.True(report.WarningCount >= 1);
+        var rtStage = Assert.Single(report.Stages, s => s.Stage == "runtime");
+        Assert.Equal("warning", rtStage.Status);
+        Assert.Contains(report.Issues, i => i.Stage == "runtime" && i.Code == "RUNTIME_BASELINE_UNIMPLEMENTED" && i.Severity == "warning");
     }
 }
