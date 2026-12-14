@@ -14,6 +14,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using static MinorShift.Emuera.Runtime.Utils.EvilMask.Utils;
 using EProcess = MinorShift.Emuera.GameProc.Process;
 
@@ -226,7 +227,14 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
         }
         catch (Exception ex) when (ex is PlatformNotSupportedException or TypeInitializationException or DllNotFoundException)
         {
-            // Ignore Win32/GDI+ FontFactory PInvoke on Linux headless
+            // Fallback button extraction when Win32/GDI+ FontFactory PInvoke is unavailable on Linux headless
+            foreach (Match m in Regex.Matches(html, @"<button\b[^>]*\bvalue\s*=\s*(?:'([^']*)'|""([^""]*)"")[^>]*>(.*?)</button>", RegexOptions.IgnoreCase | RegexOptions.Singleline))
+            {
+                string val = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                string inner = Regex.Replace(m.Groups[3].Value, "<[^>]+>", string.Empty).Trim();
+                bool isInt = long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
+                Buttons.Add(new HeadlessButton(inner, val, isInt));
+            }
         }
     }
 
