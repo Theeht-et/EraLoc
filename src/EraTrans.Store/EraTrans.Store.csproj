@@ -1,9 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <RootNamespace>EraTrans.Store</RootNamespace>
-  </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
-    <ProjectReference Include="..\EraTrans.Core\EraTrans.Core.csproj" />
-  </ItemGroup>
-</Project>
