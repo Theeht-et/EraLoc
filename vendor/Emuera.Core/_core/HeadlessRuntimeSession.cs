@@ -42,9 +42,21 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
     private readonly StringMeasure _strMeasure = new();
     private int _lineCount;
 
+    private readonly List<(int ZDepth, string Kind, int? ButtonValue)> _cbgEntries = [];
+    private GraphicsImage? _cbgButtonMap;
+    private readonly Dictionary<string, (long Depth, float Opacity)> _backgroundImages = new(StringComparer.OrdinalIgnoreCase);
+    private string _windowTitle = string.Empty;
+    private string _stBar = string.Empty;
+
     public List<string> Lines { get; } = [];
     public List<HeadlessButton> Buttons { get; } = [];
     public List<string> Errors { get; } = [];
+    public List<string> HtmlIslands { get; } = [];
+    public List<string> PrintedImages { get; } = [];
+    public List<string> PrintedShapes { get; } = [];
+    public int CbgEntryCount => _cbgEntries.Count;
+    public bool HasCbgButtonMap => _cbgButtonMap != null;
+    public int BackgroundImageCount => _backgroundImages.Count;
     public InputRequest? PendingInput { get; private set; }
     public int WaitCount { get; private set; }
     public int InputCount { get; private set; }
@@ -91,6 +103,8 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
         Lines.Clear();
         Buttons.Clear();
         Errors.Clear();
+        PrintedImages.Clear();
+        PrintedShapes.Clear();
         PendingInput = null;
         WaitCount = 0;
         IsRunning = true;
@@ -186,53 +200,76 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
         Lines.Add(str);
     }
 
-    public void PrintHtml(string str, bool toPrintBuffer)
+    private void ExtractHtmlButtons(string html)
     {
-        if (!string.IsNullOrEmpty(str))
+        try
         {
-            try
+            var displayLines = HtmlManager.Html2DisplayLine(html, _strMeasure, this);
+            if (displayLines != null)
             {
-                var displayLines = HtmlManager.Html2DisplayLine(str, _strMeasure, this);
-                if (displayLines != null)
+                foreach (var dl in displayLines)
                 {
-                    foreach (var dl in displayLines)
+                    if (dl?.Buttons == null) continue;
+                    foreach (var btn in dl.Buttons)
                     {
-                        if (dl?.Buttons == null) continue;
-                        foreach (var btn in dl.Buttons)
+                        if (btn != null && btn.IsButton)
                         {
-                            if (btn != null && btn.IsButton)
-                            {
-                                string val = btn.IsInteger
-                                    ? btn.Input.ToString(CultureInfo.InvariantCulture)
-                                    : (btn.Inputs ?? string.Empty);
-                                Buttons.Add(new HeadlessButton(btn.ToString(), val, btn.IsInteger));
-                            }
+                            string val = btn.IsInteger
+                                ? btn.Input.ToString(CultureInfo.InvariantCulture)
+                                : (btn.Inputs ?? string.Empty);
+                            Buttons.Add(new HeadlessButton(btn.ToString(), val, btn.IsInteger));
                         }
                     }
                 }
             }
-            catch (CodeEE ex)
-            {
-                Errors.Add($"HTML_PRINT_ERROR: {ex.Message}");
-            }
-            catch (EmueraException ex)
-            {
-                Errors.Add($"HTML_PRINT_ERROR: {ex.Message}");
-            }
-            catch (Exception ex) when (ex is PlatformNotSupportedException or TypeInitializationException or DllNotFoundException)
-            {
-                // Ignore Win32/GDI+ FontFactory PInvoke on Linux headless
-            }
+        }
+        catch (CodeEE ex)
+        {
+            Errors.Add($"HTML_PRINT_ERROR: {ex.Message}");
+        }
+        catch (EmueraException ex)
+        {
+            Errors.Add($"HTML_PRINT_ERROR: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is PlatformNotSupportedException or TypeInitializationException or DllNotFoundException)
+        {
+            // Ignore Win32/GDI+ FontFactory PInvoke on Linux headless
+        }
+    }
 
+    public void PrintHtml(string str, bool toPrintBuffer)
+    {
+        if (!string.IsNullOrEmpty(str))
+        {
+            ExtractHtmlButtons(str);
             Lines.Add(str);
         }
         if (!toPrintBuffer) _lineCount++;
     }
 
-    public void PrintHTMLIsland(string html) { }
-    public void ClearHTMLIsland() { }
-    public void PrintImg(string name, string nameb, string namem, MixedNum height, MixedNum width, MixedNum ypos) { }
-    public void PrintShape(string type, MixedNum[] param) { }
+    public void PrintHTMLIsland(string html)
+    {
+        if (string.IsNullOrEmpty(html)) return;
+        HtmlIslands.Add(html);
+        ExtractHtmlButtons(html);
+    }
+
+    public void ClearHTMLIsland()
+    {
+        HtmlIslands.Clear();
+    }
+
+    public void PrintImg(string name, string nameb, string namem, MixedNum height, MixedNum width, MixedNum ypos)
+    {
+        if (!string.IsNullOrEmpty(name))
+            PrintedImages.Add(name);
+    }
+
+    public void PrintShape(string type, MixedNum[] param)
+    {
+        if (!string.IsNullOrEmpty(type))
+            PrintedShapes.Add(type);
+    }
 
     public void NewLine()
     {
@@ -249,6 +286,8 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
         _lineCount = 0;
         Lines.Clear();
         Buttons.Clear();
+        PrintedImages.Clear();
+        PrintedShapes.Clear();
     }
 
     public void ClearDisplay()
@@ -256,6 +295,8 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
         _lineCount = 0;
         Lines.Clear();
         Buttons.Clear();
+        PrintedImages.Clear();
+        PrintedShapes.Clear();
     }
 
     public void ResetStyle() { }
@@ -271,26 +312,78 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
     public void SetToolTipFormat(long f) { }
     public void SetToolTipImg(bool b) { }
     public void CustomToolTip(bool b) { }
-    public void AddBackgroundImage(string name, long depth, float opacity) { }
-    public void RemoveBackground(string key) { }
-    public void ClearBackgroundImage() { }
-    public void CBG_Clear() { }
-    public void CBG_ClearBMap() { }
-    public void CBG_ClearButton() { }
-    public void CBG_ClearRange(int zmin, int zmax) { }
-    public bool CBG_SetButtonImage(int buttonValue, ASprite imageN, ASprite imageB, int x, int y, int zdepth, string tooltip = null!) => false;
-    public bool CBG_SetButtonMap(GraphicsImage gra) => false;
-    public bool CBG_SetGraphics(GraphicsImage gra, int x, int y, int zdepth) => false;
-    public bool CBG_SetImage(ASprite image, int x, int y, int zdepth) => false;
+    public void AddBackgroundImage(string name, long depth, float opacity)
+    {
+        if (!string.IsNullOrEmpty(name))
+            _backgroundImages[name] = (depth, opacity);
+    }
+
+    public void RemoveBackground(string key)
+    {
+        if (!string.IsNullOrEmpty(key))
+            _backgroundImages.Remove(key);
+    }
+
+    public void ClearBackgroundImage() => _backgroundImages.Clear();
+
+    public void CBG_Clear()
+    {
+        _cbgEntries.Clear();
+        _cbgButtonMap = null;
+    }
+
+    public void CBG_ClearBMap() => _cbgButtonMap = null;
+
+    public void CBG_ClearButton() => _cbgEntries.RemoveAll(e => e.ButtonValue.HasValue);
+
+    public void CBG_ClearRange(int zmin, int zmax)
+    {
+        int lo = Math.Min(zmin, zmax);
+        int hi = Math.Max(zmin, zmax);
+        _cbgEntries.RemoveAll(e => e.ZDepth >= lo && e.ZDepth <= hi);
+    }
+
+    public bool CBG_SetButtonImage(int buttonValue, ASprite imageN, ASprite imageB, int x, int y, int zdepth, string tooltip = null!)
+    {
+        if (imageN == null && imageB == null) return false;
+        _cbgEntries.Add((zdepth, "ButtonImage", buttonValue));
+        string label = string.IsNullOrEmpty(tooltip) ? $"[CBG:{buttonValue}]" : tooltip;
+        Buttons.Add(new HeadlessButton(label, buttonValue.ToString(CultureInfo.InvariantCulture), true));
+        return true;
+    }
+
+    public bool CBG_SetButtonMap(GraphicsImage gra)
+    {
+        if (gra == null || !gra.IsCreated) return false;
+        _cbgButtonMap = gra;
+        return true;
+    }
+
+    public bool CBG_SetGraphics(GraphicsImage gra, int x, int y, int zdepth)
+    {
+        if (gra == null || !gra.IsCreated) return false;
+        _cbgEntries.Add((zdepth, "Graphics", null));
+        return true;
+    }
+
+    public bool CBG_SetImage(ASprite image, int x, int y, int zdepth)
+    {
+        if (image == null || !image.IsCreated) return false;
+        _cbgEntries.Add((zdepth, "Image", null));
+        return true;
+    }
+
     public bool ButtonIsPointing(ConsoleButtonString button) => false;
     public bool ButtonIsSelected(ConsoleButtonString button) => false;
     public Point GetMousePosition() => Point.Empty;
     public bool MoveMouse(Point point) => false;
-    public void setStBar(string barStr) { }
-    public string getStBar(string barStr) => string.Empty;
-    public string getDefStBar() => string.Empty;
-    public void SetWindowTitle(string str) { }
-    public string GetWindowTitle() => string.Empty;
+
+    public void setStBar(string barStr) => _stBar = barStr ?? string.Empty;
+    public string getStBar(string barStr) => string.IsNullOrEmpty(barStr) ? _stBar : barStr;
+    public string getDefStBar() => _stBar;
+
+    public void SetWindowTitle(string str) => _windowTitle = str ?? string.Empty;
+    public string GetWindowTitle() => _windowTitle;
 
     public void ThrowError(bool playSound)
     {
@@ -469,6 +562,14 @@ public sealed partial class HeadlessRuntimeSession : IDisposable
             vData.LoadFromStreamExtended(reader, 1808);
         }
     }
+
+    public string WindowTitle => _console?.GetWindowTitle() ?? string.Empty;
+    public IReadOnlyList<string> HtmlIslands => _console?.HtmlIslands ?? (IReadOnlyList<string>)[];
+    public IReadOnlyList<string> PrintedImages => _console?.PrintedImages ?? (IReadOnlyList<string>)[];
+    public IReadOnlyList<string> PrintedShapes => _console?.PrintedShapes ?? (IReadOnlyList<string>)[];
+    public int CbgEntryCount => _console?.CbgEntryCount ?? 0;
+    public bool HasCbgButtonMap => _console?.HasCbgButtonMap ?? false;
+    public int BackgroundImageCount => _console?.BackgroundImageCount ?? 0;
 
     public int MeasureDisplayWidth(string text)
     {
