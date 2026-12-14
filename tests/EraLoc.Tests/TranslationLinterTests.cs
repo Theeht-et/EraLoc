@@ -47,6 +47,31 @@ public sealed class TranslationLinterTests
     }
 
     [Fact]
+    public void ValidateCommit_ComparesAgainstOriginal_AllowsLiteralPercentagesInReturnfAndForm()
+    {
+        // 普通 RETURNF 中的单个与多个字面量 % 应直接放行
+        Assert.Empty(TranslationLinter.ValidateCommit("【効果】攻撃力(+30%)", "【效果】攻击力(+30%)", "RETURNF"));
+        Assert.Empty(TranslationLinter.ValidateCommit("+20%、防御力+25%", "+20%、防御力+25%", "RETURNF"));
+
+        // 原文本身含单个或多个字面量 % 时，译文同样保留 % 不应触发 UNCLOSED_PERCENT 或 PLACEHOLDER_MISMATCH
+        Assert.Empty(TranslationLinter.ValidateCommit("成功率50%", "成功率50%", "PRINTFORML"));
+        Assert.Empty(TranslationLinter.ValidateCommit("成功率50%、失敗率50%", "成功率50%、失敗率50%", "PRINTFORML").Select(x => x));
+        Assert.Empty(TranslationLinter.ValidateCommit("+20%、攻撃力+25%", "+20%、攻撃力+25%", "PRINTFORML"));
+        Assert.Empty(TranslationLinter.ValidateCommit("%CALLNAME:MASTER%は50%の確率で%ABL:0%", "%CALLNAME:MASTER%有50%的概率触发%ABL:0%", "PRINTFORML"));
+
+        // 原文无未闭合 % 但译文引入未闭合 % 时仍应拦截
+        var broken = TranslationLinter.ValidateCommit("こんにちは", "%CALLNAME:MASTER 你好", "PRINTFORML");
+        Assert.Contains(broken, i => i.Code == "UNCLOSED_PERCENT" && i.Severity == LintSeverity.Error);
+
+        // 不依赖指令白名单：RETURNF @"..." 或自定义函数中的变量缺字母/改字母同样能拦截
+        var returnfTypo = TranslationLinter.ValidateCommit("こんばんは、%CALLNAME:MASTER%", "晚上好，%CALNAME:MASTER%", "RETURNF");
+        Assert.Contains(returnfTypo, i => i.Code == "PLACEHOLDER_MISMATCH" && i.Severity == LintSeverity.Error);
+
+        var customTypo = TranslationLinter.ValidateCommit("体力{BASE:0}", "体力{BAS:0}", "ADD_HELP_LINE");
+        Assert.Contains(customTypo, i => i.Code == "PLACEHOLDER_MISMATCH" && i.Severity == LintSeverity.Error);
+    }
+
+    [Fact]
     public void LintOccurrence_Is_CommandAware_No_False_Positive_On_Normal_Dialogue()
     {
         // 普通剧情长句（52 宽度 > 44）不应触发 UI_OVERFLOW 误报
@@ -264,5 +289,19 @@ public sealed class TranslationLinterTests
             Assert.Contains(report.Issues, i => i.Code == "GLOSSARY_INCONSISTENCY" && i.Severity == LintSeverity.Warning);
         }
         finally { }
+
+        // 5. 纯假名短词（如 アナ、キス、あなた）不应对普通句子中的子串误报 GLOSSARY_INCONSISTENCY
+        var shortKanaHints = new List<GlossaryHint>
+        {
+            new("ABL", "アナ", "后庭"),
+            new("EXP", "キス", "接吻"),
+            new("STR", "あなた", "你")
+        };
+        var noKanaNoise = TranslationLinter.CheckGlossaryConsistency(
+            "アナウンスが聞こえる。キッスは初めて。",
+            "听到了广播。初吻。",
+            shortKanaHints,
+            "PRINTL");
+        Assert.Empty(noKanaNoise);
     }
 }

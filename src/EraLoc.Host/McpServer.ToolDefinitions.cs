@@ -71,6 +71,31 @@ public sealed partial class McpServer
         },
         new
         {
+            name = "eraloc_auto_translate",
+            description = "Run external OpenAI-compatible API batch translation using the exact same Pruned-IR lease/commit/release pipeline as eraloc_next_ir + eraloc_commit_ir. API settings default to ERALOC_API_BASE/OPENAI_API_BASE, ERALOC_API_KEY/OPENAI_API_KEY, ERALOC_MODEL/OPENAI_MODEL.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
+                    tier = new { type = "string", description = "TranslationTier (L1_CoreSkeleton, L2_ReachableGameplay, L3_BulkContentAndKojo). Default: L1_CoreSkeleton." },
+                    filePrefix = new { type = "string", description = "Optional relative file prefix filter (e.g. ERB/KOJO/)." },
+                    maxChars = new { type = "integer", description = "Maximum Japanese characters per chunk (default 4000)." },
+                    maxEntries = new { type = "integer", description = "Maximum unique entries per chunk (default 80)." },
+                    maxChunks = new { type = "integer", description = "Maximum chunks to process in this call (0 = unlimited, default 0)." },
+                    concurrency = new { type = "integer", description = "Parallel API worker count (default 3)." },
+                    csvFirst = new { type = "boolean", description = "Prioritize CSV entries before ERB entries (default true)." },
+                    leaseSeconds = new { type = "integer", description = "Batch lease duration in seconds (default 600)." },
+                    apiBase = new { type = "string", description = "Optional OpenAI-compatible API base URL." },
+                    apiKey = new { type = "string", description = "Optional API key." },
+                    model = new { type = "string", description = "Optional model name." },
+                    dryRun = new { type = "boolean", description = "Preview one leased Pruned-IR prompt without calling the API (default false)." }
+                }
+            }
+        },
+        new
+        {
             name = "eraloc_export",
             description = "Export translated entries from SQLite to a non-destructive runtime overlay.json pack.",
             inputSchema = new
@@ -86,7 +111,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_apply",
-            description = "Write translated entries back to a new output directory using exact UTF-8 spans. By default, core identifier CSVs (Abl/Talent/Item/etc.) are translated via AliasSidecar (.als files keeping Japanese keys) for emuera.em compatibility; optionally run EmueraVerifier baseline diff.",
+            description = "Write translated entries back to a new output directory using exact UTF-8 spans. Core identifier CSVs (Abl/Talent/Train/Item/etc.) are always translated with .als sidecar alias files keeping Japanese keys for emuera.em compatibility.",
             inputSchema = new
             {
                 type = "object",
@@ -94,42 +119,9 @@ public sealed partial class McpServer
                 {
                     gameDir = new { type = "string", description = "Original source game directory." },
                     outDir = new { type = "string", description = "Target output directory (must differ from gameDir)." },
-                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
-                    csvMode = new { type = "string", @enum = new[] { "AliasSidecar", "PreserveOriginal", "OverwriteRaw" }, description = "Core CSV write-back mode: AliasSidecar (default, writes translated CSV + .als Japanese alias), PreserveOriginal (keeps core CSV in Japanese), or OverwriteRaw." },
-                    preserveCsvIdentifiers = new { type = "boolean", description = "Legacy flag when csvMode is omitted: true defaults to AliasSidecar in ApplyWorkflow, false uses OverwriteRaw." },
-                    verify = new { type = "boolean", description = "Run headless EmueraVerifier baseline diff on outDir against gameDir after write-back (default false)." }
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." }
                 },
                 required = new[] { "gameDir", "outDir" }
-            }
-        },
-        new
-        {
-            name = "eraloc_verify",
-            description = "Run standalone headless EmueraAnalyzer static verification on a game directory (prefer eraloc_test for routine testing; use this only for targeted static diagnostics).",
-            inputSchema = new
-            {
-                type = "object",
-                properties = new
-                {
-                    gameDir = new { type = "string", description = "Target game directory to verify." },
-                    baselineDir = new { type = "string", description = "Optional original unpatched game directory for baseline diffing." }
-                },
-                required = new[] { "gameDir" }
-            }
-        },
-        new
-        {
-            name = "eraloc_lint",
-            description = "Run standalone SQLite translation linter (prefer eraloc_test for routine testing; use this for targeted lint-only checks).",
-            inputSchema = new
-            {
-                type = "object",
-                properties = new
-                {
-                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
-                    maxPrintCWidth = new { type = "integer", description = "Max half-width char width for PRINTC/PRINTLC/PRINTBUTTONC entries (default 28)." },
-                    limit = new { type = "integer", description = "Maximum lint issues to return (default 200)." }
-                }
             }
         },
         new

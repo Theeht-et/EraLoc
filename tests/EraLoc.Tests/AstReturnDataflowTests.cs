@@ -82,7 +82,7 @@ public sealed class AstReturnDataflowTests
                 root,
                 outDir,
                 store.GetWriteBackOccurrences(),
-                new WriteBackOptions(PreserveCsvIdentifiers: true));
+                new WriteBackOptions());
 
             Assert.Equal(0, wbReport.SkippedOccurrences);
 

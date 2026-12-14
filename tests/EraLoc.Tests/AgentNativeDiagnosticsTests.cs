@@ -13,7 +13,7 @@ namespace EraLoc.Tests;
 public sealed class AgentNativeDiagnosticsTests
 {
     [Fact]
-    public void SourceWriteBack_PreservesCstrCsv_AndReportsPreservedCountWithoutPaddingMutation()
+    public void SourceWriteBack_PreservesCstrCsv_WithDefaultAlignmentCompensation()
     {
         string root = CreateTempDir("eraloc_wb_src_");
         string outDir = CreateTempDir("eraloc_wb_out_");
@@ -56,8 +56,7 @@ public sealed class AgentNativeDiagnosticsTests
             Assert.Equal(0, commitReport.RejectedCount);
 
             var defaultOpts = new WriteBackOptions();
-            Assert.True(defaultOpts.PreserveCsvIdentifiers);
-            Assert.False(defaultOpts.CompensateAlignmentPadding);
+            Assert.True(defaultOpts.CompensateAlignmentPadding);
 
             var wbReport = new SourceWriteBack().ApplyToDirectory(
                 root,
@@ -66,11 +65,12 @@ public sealed class AgentNativeDiagnosticsTests
                 defaultOpts);
 
             Assert.Equal(0, wbReport.SkippedOccurrences);
-            Assert.True(wbReport.PreservedCsvOccurrences >= 1);
-            Assert.Contains(wbReport.Warnings, w => w.Contains("Preserved", StringComparison.OrdinalIgnoreCase));
+            Assert.True(wbReport.GeneratedAliasFiles >= 1);
+            Assert.True(wbReport.GeneratedAliasEntries >= 1);
 
-            // CSTR.csv remains Japanese so CSTR:0:現在位置 still resolves cleanly
-            Assert.Contains("50,現在位置", File.ReadAllText(Path.Combine(outDir, "CSV", "CSTR.csv")));
+            // CSTR.csv is translated while CSTR.als preserves the Japanese key so CSTR:0:現在位置 still resolves cleanly
+            Assert.Contains("50,当前位置", File.ReadAllText(Path.Combine(outDir, "CSV", "CSTR.csv")));
+            Assert.Contains("50,現在位置", File.ReadAllText(Path.Combine(outDir, "CSV", "CSTR.als")));
             // No silent trailing-space compensation added to "强化"
             string mainErb = File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB"));
             Assert.Contains("PRINTL 强化    ", mainErb);

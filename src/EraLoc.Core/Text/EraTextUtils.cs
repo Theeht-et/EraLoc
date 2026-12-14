@@ -153,9 +153,11 @@ public static partial class EraTextUtils
 
     public static readonly IReadOnlySet<string> CoreIdentifierCsvTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "ABL", "TALENT", "MARK", "EXP", "PALAM", "BASE", "MAXBASE",
+        "ABL", "TALENT", "MARK", "EXP", "PALAM", "TRAIN", "BASE", "MAXBASE",
         "JUEL", "SOURCE", "EQUIP", "TEQUIP", "STAIN", "ITEM",
-        "FLAG", "CFLAG", "TFLAG", "TCVAR", "EX", "RELATION", "CSTR"
+        "FLAG", "CFLAG", "TFLAG", "TCVAR", "EX", "RELATION", "CSTR",
+        "CDFLAG1", "CDFLAG2", "STRNAME", "TSTR", "SAVESTR",
+        "GLOBAL", "GLOBALS", "DAY", "TIME", "MONEY"
     };
 
     public static bool IsCoreIdentifierCsvTable(string? tableOrFileStem) =>

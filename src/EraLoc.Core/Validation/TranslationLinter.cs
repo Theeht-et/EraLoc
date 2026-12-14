@@ -47,7 +47,7 @@ public static class TranslationLinter
     {
         "PRINTFORM", "PRINTFORML", "PRINTFORMW", "PRINTFORMC", "PRINTFORMLC",
         "PRINTFORMD", "PRINTFORMDL", "PRINTFORMDW", "PRINTFORMS", "PRINTFORMSL",
-        "PRINTFORMSW", "HTML_PRINT", "RETURNFORM", "RETURNF", "LOCALS", "RESULTS",
+        "PRINTFORMSW", "HTML_PRINT", "RETURNFORM", "LOCALS", "RESULTS",
         "STRFORM"
     };
 
@@ -115,23 +115,17 @@ public static class TranslationLinter
             return issues;
         }
 
-        bool checkFormPlaceholders = IsFormLikeCommand(commandKind)
-            || string.Equals(commandKind, "PRINTBUTTON", StringComparison.OrdinalIgnoreCase)
-            || (EraFormParser.Parse(original).HasDynamicSegments && original.Contains("\\@", StringComparison.Ordinal));
-
-        if (checkFormPlaceholders)
+        // 不依赖指令白名单，直接以原文为基准校验占位符签名：原文有的必须保留，原文没有的不能凭空多出
+        string expectedSig = expectedPlaceholderSig ?? EraTextUtils.ExtractPlaceholderSignature(original);
+        string actualSig = EraTextUtils.ExtractPlaceholderSignature(translation);
+        if (!string.Equals(expectedSig, actualSig, StringComparison.Ordinal))
         {
-            string expectedSig = expectedPlaceholderSig ?? EraTextUtils.ExtractPlaceholderSignature(original);
-            string actualSig = EraTextUtils.ExtractPlaceholderSignature(translation);
-            if (!string.Equals(expectedSig, actualSig, StringComparison.Ordinal))
-            {
-                issues.Add(new LintIssue(
-                    LintSeverity.Error,
-                    "PLACEHOLDER_MISMATCH",
-                    $"Placeholder mismatch: expected [{expectedSig}], got [{actualSig}].",
-                    textHash, relFile, funcName, lineNo, commandKind,
-                    Hint: GetHint("PLACEHOLDER_MISMATCH")));
-            }
+            issues.Add(new LintIssue(
+                LintSeverity.Error,
+                "PLACEHOLDER_MISMATCH",
+                $"Placeholder mismatch: expected [{expectedSig}], got [{actualSig}].",
+                textHash, relFile, funcName, lineNo, commandKind,
+                Hint: GetHint("PLACEHOLDER_MISMATCH")));
         }
 
         issues.AddRange(ValidateFormat(original, translation, commandKind, textHash, relFile, funcName, lineNo));
@@ -186,10 +180,11 @@ public static class TranslationLinter
         var origParsed = EraFormParser.Parse(original);
         var transParsed = EraFormParser.Parse(translation);
 
-        // 2. 检查 \@...\@ 三元条件标记是否成对且数量一致
+        // 2. 以原文为基准检查 \@...\@ 三元条件标记是否成对且数量一致
         int origTernaryCount = CountConditionals(origParsed.Segments);
         int transTernaryCount = CountConditionals(transParsed.Segments);
-        if (transParsed.HasUnclosedTernary || (origTernaryCount > 0 && transTernaryCount != origTernaryCount))
+        if ((!origParsed.HasUnclosedTernary && transParsed.HasUnclosedTernary)
+            || (origTernaryCount > 0 && transTernaryCount != origTernaryCount))
         {
             issues.Add(new LintIssue(
                 LintSeverity.Error,
@@ -198,30 +193,24 @@ public static class TranslationLinter
                 textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNCLOSED_TERNARY")));
         }
 
-        // 3. 仅在 FORM 类指令（或未指定指令类型但原文含配对占位符）时校验 % 和 { } 配对；
-        // 普通 PRINT/PRINTL/PRINTW/CSV 中的 % 属于字面量百分号，不做 FORM 校验
-        bool checkFormDelimiters = IsFormLikeCommand(commandKind)
-            || (string.IsNullOrWhiteSpace(commandKind) && origParsed.HasDynamicSegments);
-
-        if (checkFormDelimiters)
+        // 3. 以原文为基准对比 % 和 { }：只有原文自身闭合合法、而译文破坏了闭合时才拦截；
+        // 若原文自身就含字面量 %（如 50%）或孤立括号，译文如实保留则放行
+        if (!origParsed.HasUnclosedPercent && transParsed.HasUnclosedPercent)
         {
-            if (transParsed.HasUnclosedPercent)
-            {
-                issues.Add(new LintIssue(
-                    LintSeverity.Error,
-                    "UNCLOSED_PERCENT",
-                    "Unclosed '%' expression delimiter in FORM string.",
-                    textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNCLOSED_PERCENT")));
-            }
+            issues.Add(new LintIssue(
+                LintSeverity.Error,
+                "UNCLOSED_PERCENT",
+                "Unclosed '%' expression delimiter in FORM string.",
+                textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNCLOSED_PERCENT")));
+        }
 
-            if (transParsed.HasUnbalancedBrace)
-            {
-                issues.Add(new LintIssue(
-                    LintSeverity.Error,
-                    "UNBALANCED_BRACE",
-                    "Unbalanced '{' / '}' expression delimiters in FORM string.",
-                    textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNBALANCED_BRACE")));
-            }
+        if (!origParsed.HasUnbalancedBrace && transParsed.HasUnbalancedBrace)
+        {
+            issues.Add(new LintIssue(
+                LintSeverity.Error,
+                "UNBALANCED_BRACE",
+                "Unbalanced '{' / '}' expression delimiters in FORM string.",
+                textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNBALANCED_BRACE")));
         }
 
         // 4. HTML_PRINT 子集结构与锁定属性校验
@@ -266,10 +255,14 @@ public static class TranslationLinter
         string? relFile = null,
         string? funcName = null,
         int lineNo = 0,
-        IReadOnlyList<GlossaryHint>? glossaryHints = null)
+        IReadOnlyList<GlossaryHint>? glossaryHints = null,
+        bool includeFormatChecks = true,
+        bool includeGlossaryChecks = true)
     {
-        var issues = new List<LintIssue>(ValidateFormat(
-            original, translation, commandKind, textHash, relFile, funcName, lineNo));
+        var issues = includeFormatChecks
+            ? new List<LintIssue>(ValidateFormat(
+                original, translation, commandKind, textHash, relFile, funcName, lineNo))
+            : new List<LintIssue>();
 
         if (string.IsNullOrEmpty(translation))
             return issues;
@@ -313,7 +306,7 @@ public static class TranslationLinter
             }
         }
 
-        if (glossaryHints is { Count: > 0 })
+        if (includeGlossaryChecks && glossaryHints is { Count: > 0 })
         {
             issues.AddRange(CheckGlossaryConsistency(
                 original, translation, glossaryHints, commandKind, textHash, relFile, funcName, lineNo));
@@ -355,7 +348,7 @@ public static class TranslationLinter
             .Where(h => !string.IsNullOrWhiteSpace(h.Original)
                         && !string.IsNullOrWhiteSpace(h.Translation)
                         && !string.Equals(h.Original, h.Translation, StringComparison.Ordinal)
-                        && (h.Original.Length >= 2 || h.Original.Any(c => c > 0x7F)))
+                        && IsGlossaryTermEligible(h.Original))
             .GroupBy(h => h.Original, StringComparer.Ordinal)
             .Select(g => g.First())
             .OrderByDescending(h => h.Original.Length)
@@ -388,6 +381,20 @@ public static class TranslationLinter
         }
 
         return issues;
+    }
+
+    private static bool IsGlossaryTermEligible(string original)
+    {
+        if (original.Length < 2)
+            return false;
+
+        // 纯假名短词（如 アナ、キス、あなた）在日文句子中极易作为普通词子串误报，至少需要 4 个字符；
+        // 含汉字或其它非假名字符的 2+ 字词条仍正常参与术语一致性检查。
+        bool allKana = original.All(c =>
+            (c >= '぀' && c <= 'ゟ') ||
+            (c >= '゠' && c <= 'ヿ') ||
+            c == 'ー');
+        return !allKana || original.Length >= 4;
     }
 
     private static string ExtractStaticForGlossary(string text, string? commandKind)
