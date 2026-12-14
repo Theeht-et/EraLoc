@@ -47,6 +47,21 @@ public sealed class TranslationLinterTests
     }
 
     [Fact]
+    public void ValidateCommit_ComparesAgainstOriginal_AllowsLiteralPercentagesInReturnfAndForm()
+    {
+        // 普通 RETURNF 中的单个与多个字面量 % 应直接放行
+        Assert.Empty(TranslationLinter.ValidateCommit("【効果】攻撃力(+30%)", "【效果】攻击力(+30%)", "RETURNF"));
+        Assert.Empty(TranslationLinter.ValidateCommit("+20%、防御力+25%", "+20%、防御力+25%", "RETURNF"));
+
+        // 原文本身含字面量 % 时，译文同样保留 % 不应触发 UNCLOSED_PERCENT
+        Assert.Empty(TranslationLinter.ValidateCommit("成功率50%", "成功率50%", "PRINTFORML"));
+
+        // 原文无未闭合 % 但译文引入未闭合 % 时仍应拦截
+        var broken = TranslationLinter.ValidateCommit("こんにちは", "%CALLNAME:MASTER 你好", "PRINTFORML");
+        Assert.Contains(broken, i => i.Code == "UNCLOSED_PERCENT" && i.Severity == LintSeverity.Error);
+    }
+
+    [Fact]
     public void LintOccurrence_Is_CommandAware_No_False_Positive_On_Normal_Dialogue()
     {
         // 普通剧情长句（52 宽度 > 44）不应触发 UI_OVERFLOW 误报

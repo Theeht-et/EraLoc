@@ -47,7 +47,7 @@ public static class TranslationLinter
     {
         "PRINTFORM", "PRINTFORML", "PRINTFORMW", "PRINTFORMC", "PRINTFORMLC",
         "PRINTFORMD", "PRINTFORMDL", "PRINTFORMDW", "PRINTFORMS", "PRINTFORMSL",
-        "PRINTFORMSW", "HTML_PRINT", "RETURNFORM", "RETURNF", "LOCALS", "RESULTS",
+        "PRINTFORMSW", "HTML_PRINT", "RETURNFORM", "LOCALS", "RESULTS",
         "STRFORM"
     };
 
@@ -186,10 +186,11 @@ public static class TranslationLinter
         var origParsed = EraFormParser.Parse(original);
         var transParsed = EraFormParser.Parse(translation);
 
-        // 2. 检查 \@...\@ 三元条件标记是否成对且数量一致
+        // 2. 以原文为基准检查 \@...\@ 三元条件标记是否成对且数量一致
         int origTernaryCount = CountConditionals(origParsed.Segments);
         int transTernaryCount = CountConditionals(transParsed.Segments);
-        if (transParsed.HasUnclosedTernary || (origTernaryCount > 0 && transTernaryCount != origTernaryCount))
+        if ((!origParsed.HasUnclosedTernary && transParsed.HasUnclosedTernary)
+            || (origTernaryCount > 0 && transTernaryCount != origTernaryCount))
         {
             issues.Add(new LintIssue(
                 LintSeverity.Error,
@@ -198,14 +199,14 @@ public static class TranslationLinter
                 textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNCLOSED_TERNARY")));
         }
 
-        // 3. 仅在 FORM 类指令（或未指定指令类型但原文含配对占位符）时校验 % 和 { } 配对；
-        // 普通 PRINT/PRINTL/PRINTW/CSV 中的 % 属于字面量百分号，不做 FORM 校验
+        // 3. 以原文为基准对比 % 和 { }：只有原文自身闭合合法、而译文破坏了闭合时才拦截；
+        // 若原文自身就含字面量 %（如 50%）或孤立括号，译文如实保留则放行
         bool checkFormDelimiters = IsFormLikeCommand(commandKind)
-            || (string.IsNullOrWhiteSpace(commandKind) && origParsed.HasDynamicSegments);
+            || origParsed.HasDynamicSegments;
 
         if (checkFormDelimiters)
         {
-            if (transParsed.HasUnclosedPercent)
+            if (!origParsed.HasUnclosedPercent && transParsed.HasUnclosedPercent)
             {
                 issues.Add(new LintIssue(
                     LintSeverity.Error,
@@ -214,7 +215,7 @@ public static class TranslationLinter
                     textHash, relFile, funcName, lineNo, commandKind, Hint: GetHint("UNCLOSED_PERCENT")));
             }
 
-            if (transParsed.HasUnbalancedBrace)
+            if (!origParsed.HasUnbalancedBrace && transParsed.HasUnbalancedBrace)
             {
                 issues.Add(new LintIssue(
                     LintSeverity.Error,
