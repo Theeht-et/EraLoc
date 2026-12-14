@@ -11,6 +11,6 @@
     <ProjectReference Include="..\..\vendor\Emuera.Core\Emuera.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="..\EraTrans.Host\builtin_glossary.tsv" LogicalName="EraLoc.Host.Assets.builtin_glossary.tsv" />
+    <EmbeddedResource Include="Assets\builtin_glossary.tsv" LogicalName="EraLoc.Host.Assets.builtin_glossary.tsv" />
   </ItemGroup>
 </Project>
