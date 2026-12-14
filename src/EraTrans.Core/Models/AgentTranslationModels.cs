@@ -349,3 +349,9 @@ public sealed record DiagnosticsReport(
     IReadOnlyList<DiagnosticTextItem> Items,
     IReadOnlyList<CallRule>? ActiveCallRules = null
 );
+
+public sealed record BuiltinGlossarySeedReport(
+    int GlossaryUpdated,
+    int TextsPreTranslated,
+    int SkippedExisting
+);
