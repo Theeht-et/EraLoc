@@ -92,11 +92,7 @@ public static class Program
                     GetArg("--out"),
                     preserveCsvIdentifiers: !args.Contains("--raw-csv"),
                     verify: args.Contains("--verify"),
-                    csvMode: args.Contains("--raw-csv")
-                        ? CsvWriteBackMode.OverwriteRaw
-                        : args.Contains("--preserve-csv")
-                            ? CsvWriteBackMode.PreserveOriginal
-                            : CsvWriteBackMode.AliasSidecar),
+                    csvMode: ParseCliCsvMode(GetArg("--csv-mode"), args.Contains("--raw-csv"), args.Contains("--preserve-csv"))),
                 "query" => RunQuery(
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--file"),
@@ -571,6 +567,19 @@ public static class Program
         return 0;
     }
 
+    private static CsvWriteBackMode ParseCliCsvMode(string? rawMode, bool rawCsvFlag, bool preserveCsvFlag)
+    {
+        if (!string.IsNullOrWhiteSpace(rawMode))
+        {
+            if (Enum.TryParse<CsvWriteBackMode>(rawMode, ignoreCase: true, out var parsed))
+                return parsed;
+            throw new ArgumentException($"Invalid --csv-mode '{rawMode}'. Allowed: AliasSidecar, PreserveOriginal, OverwriteRaw.");
+        }
+        if (rawCsvFlag) return CsvWriteBackMode.OverwriteRaw;
+        if (preserveCsvFlag) return CsvWriteBackMode.PreserveOriginal;
+        return CsvWriteBackMode.AliasSidecar;
+    }
+
     private static int Fail(string error)
     {
         Console.WriteLine(JsonSerializer.Serialize(new { ok = false, error }, AgentTranslationDefaults.JsonOpts));
@@ -598,16 +607,17 @@ public static class Program
                         [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
-              apply     --game <dir> --db <path> --out <dir>  Write translations back (preserves CSV IDs by default)
-                        [--raw-csv] [--verify]
-              test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]  Unified tiered test engine
-              verify    --game <dir> [--baseline <origDir>]  Run headless EmueraAnalyzer verification
-              lint      --db <path> [--max-printc-width 28] [--limit 200]  Run static format & width lint
+              apply     --game <dir> --db <path> --out <dir>  Write translations back (AliasSidecar .als by default)
+                        [--csv-mode AliasSidecar|PreserveOriginal|OverwriteRaw] [--raw-csv] [--preserve-csv] [--verify]
+              test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]
+                        [--max-funcs N] [--auto-explore N] [--preview] [--max-width N]  Unified tiered test engine
+              verify    --game <dir> [--baseline <origDir>]  Standalone EmueraAnalyzer verification (prefer 'test')
+              lint      --db <path> [--max-printc-width 28] [--limit 200]  Standalone SQLite lint (prefer 'test')
               glossary-list --db <path> [--table T] [--translated-only]  List glossary terms
               glossary-set  --db <path> [--table T --original O --translation X]  Upsert glossary terms
-              run-batch   --game <dir> [--smoke] [--cases f.json] [--max-width N] [--preview] [--detect-residual-japanese]  Run headless batch/smoke test
+              run-batch   --game <dir> [--smoke] [--cases f.json] [--max-width N] [--overlay f.json] [--preview]  Custom batch cases / overlay test
               read-source --game <dir> --file <relFile> [--line N] [--context 15]  Read raw ERB/CSV source lines
-              scan-unextracted --game <dir> [--db <path>] [--file-prefix P] [--category C]  Find unextracted Japanese ERB lines
+              scan-unextracted --game <dir> [--db <path>] [--file-prefix P] [--category C]  Standalone unextracted scan (included in 'test --profile full')
               diagnostics --db <path> [--include-l0] [--search Q]  Inspect extraction diagnostics & ignored/L0 items
               set-call-rules --db <path> --rules <f.json> [--replace] [--game <dir>]  Set Agent CALL allow/block rules
               mcp       [--db <path>]                Run stdio MCP Server for AI Agents
