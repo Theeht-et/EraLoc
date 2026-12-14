@@ -6,7 +6,7 @@
 
 ## P0：抽取与标识符保护盲区
 
-### 1. 补齐 `_Replace.csv` 与 `GameBase.csv` 内置 UI 字段
+### 1. ~~补齐 `_Replace.csv` 与 `GameBase.csv` 内置 UI 字段~~（已完成）
 - **现状问题**：
   - `src/EraLoc.Emuera/CsvExtractor.cs` 目前将 `_REPLACE` 列入 `SkippedCsvFiles`，但 `vendor/Emuera/Runtime/Config/ConfigData.cs`（`replaceArray`）中存在多条玩家直接可见的 UI 文案。
   - `GameBase.csv` 目前仅抽取 `タイトル`/`TITLE` 与 `作者`/`AUTHOR`，未抽取 `vendor/Emuera/Runtime/Script/Data/GameBase.cs` 支持的窗口标题与追加信息。
@@ -21,7 +21,7 @@
     - `追加情報`（游戏简介）
   - 将上述条目归入 `L1_CoreSkeleton`（开局即见）。
 
-### 2. 支持 `.erh` 头文件中的文本常量（`ErhLoader.cs`）
+### 2. ~~支持 `.erh` 头文件中的文本常量（`ErhLoader.cs`）~~（已完成）
 - **现状问题**：
   - `Emuera` 在加载 `ERB/` 前会先通过 `vendor/Emuera/Runtime/Script/Loader/ErhLoader.cs` 解析所有 `*.erh`（`#DEFINE` 宏与 `#DIMS` 全局字符串常量）。
   - EraLoc 目前仅扫描 `*.erb` 与 `*.csv`，完全未处理 `.erh`，导致部分游戏在头文件中定义的菜单标题、常量提示语漏抽。
@@ -30,7 +30,7 @@
   - 严格结合 `StringSafetyGraphAnalyzer` / `AstDataflowAnalyzer` 的逻辑键锁（`KEY_SINK`），确保仅抽取纯显示用途常量，不破坏用于下标或条件比对的宏定义。
   - 在 `SourceWriteBack` 中确保 `.erh` 也能按精确 UTF-8 span 写回。
 
-### 3. 识别与保护 `*.erd` 自定义变量下标定义（`ConstantData.cs`、`ErhLoader.cs`）
+### 3. ~~识别与保护 `*.erd` 自定义变量下标定义（`ConstantData.cs`、`ErhLoader.cs`）~~（已完成）
 - **现状问题**：
   - `emuera.em` 支持在 `ERB/` 目录下放置 `*.erd` 文件（格式同 `ABL.csv` / `TALENT.csv`，用于定义用户自定义数组的字符串下标名）。
   - EraLoc 目前只扫描 `CSV/*.csv`，未识别 `*.erd`。
@@ -58,7 +58,7 @@
 
 ## P2：运行时覆盖层与 GUI 接入
 
-### 6. `HTML_PRINT` 节点级拆解与 `title` 悬停提示（`OverlayConsoleOutput.cs`、`AstDataflowAnalyzer.cs`）
+### 6. ~~`HTML_PRINT` 节点级拆解与 `title` 悬停提示（`OverlayConsoleOutput.cs`、`AstDataflowAnalyzer.cs`）~~（已完成）
 - **现状问题**：
   - `emuera.em` 的 `HTML_PRINT` 与 `EE_TOOLTIP拡張` 支持 `<button value='...' title='悬停提示'>文本</button>`。
   - 当前 `OverlayConsoleOutput.PrintHtml` 直接使用整段原始 HTML 字符串查表，遇到动态拼接坐标/颜色属性时极易失配；同时 `title='...'` 悬停文本尚未做专门抽取与局部替换。

@@ -8,7 +8,16 @@ internal static class CsvExtractor
 {
     private static readonly HashSet<string> SkippedCsvFiles = new(StringComparer.OrdinalIgnoreCase)
     {
-        "_REPLACE", "_RENAME", "VARIABLESIZE", "_DEFAULT", "_FIXED"
+        "_RENAME", "VARIABLESIZE", "_DEFAULT", "_FIXED"
+    };
+
+    private static readonly HashSet<string> ReplaceDisplayKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "お金の単位",
+        "起動時簡略表示",
+        "システムメニュー0",
+        "システムメニュー1",
+        "時間切れ表示"
     };
 
     public static void ExtractCsvEntries(string gameDirectory, string csvRoot, List<ExtractedItem> outItems)
@@ -24,6 +33,7 @@ internal static class CsvExtractor
             bool isChara = fileStem.StartsWith("CHARA", StringComparison.OrdinalIgnoreCase) ||
                            rel.Contains("/Chara/", StringComparison.OrdinalIgnoreCase);
             bool isGameBase = string.Equals(fileStem, "GAMEBASE", StringComparison.OrdinalIgnoreCase);
+            bool isReplace = string.Equals(fileStem, "_REPLACE", StringComparison.OrdinalIgnoreCase);
             string charaNo = ExtractCharaNo(fileStem);
 
             string[] lines = EraTextUtils.ReadGameLines(file);
@@ -69,16 +79,27 @@ internal static class CsvExtractor
                         : csvTier;
                     AddCsvItem(outItems, val, charaFieldTier, rel, i + 1, charaSpan.Start, charaSpan.End, $"CHARA:{charaNo}:{charaTarget.Value.fieldName}");
                 }
+                else if (isReplace)
+                {
+                    if (!ReplaceDisplayKeys.Contains(col0))
+                        continue;
+
+                    if (!EraLineSpanScanner.TryGetCsvColumnSpan(raw, 1, out var repSpan, out string val) ||
+                        !EraTextUtils.JapaneseCharRegex().IsMatch(val))
+                        continue;
+
+                    AddCsvItem(outItems, val, TranslationTier.L1_CoreSkeleton, rel, i + 1, repSpan.Start, repSpan.End, $"_REPLACE:{col0}");
+                }
                 else if (isGameBase)
                 {
-                    if (col0 is not ("タイトル" or "TITLE" or "作者" or "AUTHOR"))
+                    if (col0 is not ("タイトル" or "TITLE" or "作者" or "AUTHOR" or "ウィンドウタイトル" or "追加情報"))
                         continue;
 
                     if (!EraLineSpanScanner.TryGetCsvColumnSpan(raw, 1, out var gbSpan, out string val) ||
                         !EraTextUtils.JapaneseCharRegex().IsMatch(val))
                         continue;
 
-                    AddCsvItem(outItems, val, csvTier, rel, i + 1, gbSpan.Start, gbSpan.End, $"GAMEBASE:{col0}");
+                    AddCsvItem(outItems, val, TranslationTier.L1_CoreSkeleton, rel, i + 1, gbSpan.Start, gbSpan.End, $"GAMEBASE:{col0}");
                 }
                 else
                 {
@@ -118,6 +139,45 @@ internal static class CsvExtractor
             BranchPath: Array.Empty<string>(),
             CsvField: csvField
         ));
+    }
+
+    /// <summary>
+    /// 扫描 ERB 目录下的 *.erd 自定义变量下标定义文件，返回以文件名为键的受保护标识符集合。
+    /// </summary>
+    public static Dictionary<string, HashSet<string>> ExtractErdProtectedIdentifiers(string erbRoot)
+    {
+        var result = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(erbRoot) || !Directory.Exists(erbRoot))
+            return result;
+
+        foreach (string file in Directory.EnumerateFiles(erbRoot, "*.erd", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive }))
+        {
+            string stem = Path.GetFileNameWithoutExtension(file);
+            if (string.IsNullOrWhiteSpace(stem))
+                continue;
+
+            if (!result.TryGetValue(stem, out var terms))
+            {
+                terms = new HashSet<string>(StringComparer.Ordinal);
+                result[stem] = terms;
+            }
+
+            foreach (string raw in EraTextUtils.ReadGameLines(file))
+            {
+                int semi = raw.IndexOf(';');
+                string withoutComment = semi >= 0 ? raw[..semi] : raw;
+                string trimmed = withoutComment.Trim();
+                if (string.IsNullOrEmpty(trimmed))
+                    continue;
+
+                if (EraLineSpanScanner.TryGetCsvColumnSpan(raw, 1, out _, out string val) &&
+                    !string.IsNullOrWhiteSpace(val))
+                {
+                    terms.Add(val.Trim());
+                }
+            }
+        }
+        return result;
     }
 
     private static string ExtractCharaNo(string fileStem)

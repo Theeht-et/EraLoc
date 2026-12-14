@@ -1,4 +1,4 @@
-﻿using MinorShift.Emuera.GameView;
+using MinorShift.Emuera.GameView;
 using MinorShift.Emuera.Runtime.Script.Parser;
 using MinorShift.Emuera.Runtime.Script.Statements.Variable;
 using MinorShift.Emuera.Runtime.Utils;
@@ -163,7 +163,7 @@ internal sealed class ConstantData
 		MaxDataList[globalIndex] = 1000;
 		MaxDataList[globalsIndex] = 100;
 
-		#region EE_CSV拡張機能
+		#region EE_CSV機能拡張
 		MaxDataList[dayIndex] = 100;
 		MaxDataList[timeIndex] = 100;
 		MaxDataList[moneyIndex] = 100;
@@ -1169,12 +1169,12 @@ internal sealed class ConstantData
 		if (index < 0)
 			return ret;
 		if (ret == null)
-			throw new CodeEE(string.Format(trerror.CanNotSpecifiedByString.Text, code.ToString()));
-		if (index != allowIndex)
+			throw new CodeEE(string.Format(trerror.CanNotSpecifiedByString.Text, varname));
+		if (index > allowIndex)
 		{
 			if (allowIndex < 0)//GETNUM専用
-				throw new CodeEE(string.Format(trerror.CanNotSpecifiedByString.Text, code.ToString()));
-			throw new CodeEE(string.Format(trerror.CannotIndexSpecifiedByString.Text, code.ToString(), (index + 1).ToString()));
+				throw new CodeEE(string.Format(trerror.CanNotSpecifiedByString.Text, varname));
+			throw new CodeEE(string.Format(trerror.CannotIndexSpecifiedByString.Text, varname, (index + 1).ToString()));
 		}
 		return ret;
 	}
@@ -1811,7 +1811,7 @@ internal sealed class ConstantData
 				}
 				if (!defined.Add(index))
 					ParserMediator.Warn(string.Format(trerror.VarKeyAreadyDefined.Text, index.ToString()), position, 1);
-				target.Add(tokens[1], index);
+				target.TryAdd(tokens[1], index);
 			}
 		}
 		catch

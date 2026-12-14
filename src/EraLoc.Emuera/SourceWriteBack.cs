@@ -83,7 +83,6 @@ public sealed class SourceWriteBack
         {
             string stem = Path.GetFileNameWithoutExtension(fileGroup.Key);
             if (stem.Equals("_RENAME", StringComparison.OrdinalIgnoreCase) ||
-                stem.Equals("_REPLACE", StringComparison.OrdinalIgnoreCase) ||
                 stem.Equals("VARIABLESIZE", StringComparison.OrdinalIgnoreCase))
             {
                 int skipCount = fileGroup.Count();
@@ -338,6 +337,8 @@ public sealed class SourceWriteBack
     private static bool IsCsvIdentifierFile(string relFile)
     {
         string norm = NormalizeRelPath(relFile);
+        if (norm.EndsWith(".erd", StringComparison.OrdinalIgnoreCase))
+            return true;
         if (!norm.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
             return false;
 
