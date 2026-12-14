@@ -396,7 +396,7 @@ public sealed class AstAndStoreTests
 
             // 3. tools/list
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
-            Assert.Equal(22, listResp["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(23, listResp["result"]!["tools"]!.AsArray().Count);
 
             // 4. eraloc_init
             string callInit = JsonSerializer.Serialize(new

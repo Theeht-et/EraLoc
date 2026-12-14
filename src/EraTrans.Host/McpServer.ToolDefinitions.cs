@@ -302,6 +302,27 @@ public sealed partial class McpServer
         },
         new
         {
+            name = "eraloc_test",
+            description = "Unified tiered test engine (fast / standard / full) combining DB lint, incremental or full Emuera baseline verification, headless runtime smoke + DB-targeted translated function execution + HTML_PRINT parsing + auto-explore button probing, translated-line coverage cross-check, and unextracted Japanese scan.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    gameDir = new { type = "string", description = "Target/patched game directory to test." },
+                    baselineDir = new { type = "string", description = "Optional original game directory for baseline diff." },
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db for lint, targeted function selection, and coverage cross-check." },
+                    profile = new { type = "string", @enum = new[] { "fast", "standard", "full" }, description = "Test profile: fast (lint + incremental static + title smoke), standard (default: + DB-targeted functions + HTML_PRINT + auto-explore + residual JP + coverage), full (+ full baseline verify + unextracted scan)." },
+                    maxFunctions = new { type = "integer", description = "Max translated functions to probe in standard/full (default 25 / 60)." },
+                    autoExploreSteps = new { type = "integer", description = "Auto-explore button steps from title in standard/full (default 2)." },
+                    includePreview = new { type = "boolean", description = "Include title output preview lines." },
+                    maxWidthChars = new { type = "integer", description = "Optional max display width in half-width chars." }
+                },
+                required = new[] { "gameDir" }
+            }
+        },
+        new
+        {
             name = "eraloc_run_batch",
             description = "Execute batch test cases (or preset smoke mode when cases are omitted or smoke=true) in headless Emuera using snapshot/restore, runtime UI/placeholder assertions, and line coverage tracking.",
             inputSchema = new

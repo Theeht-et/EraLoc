@@ -111,6 +111,7 @@ public sealed partial class McpServer
                 "eraloc_update_text" => CallUpdateText(args),
                 "eraloc_reset_texts" => CallResetTexts(args),
                 "eraloc_run_batch" => CallRunBatch(args),
+                "eraloc_test" => CallTest(args),
                 "eraloc_read_source" => CallReadSource(args),
                 "eraloc_scan_unextracted" => CallScanUnextracted(args),
                 "eraloc_diagnostics" => CallDiagnostics(args),
@@ -368,6 +369,28 @@ public sealed partial class McpServer
         using var store = new SqliteStore(dbPath);
         var report = store.ResetTexts(textHashes, relFile, funcName, fromStage, includeVerified);
         return new { ok = true, dbPath, report };
+    }
+
+    private object CallTest(JsonObject args)
+    {
+        string gameDir = args["gameDir"]?.GetValue<string>() ?? throw new ArgumentException("Missing required argument: gameDir");
+        string? baselineDir = args["baselineDir"]?.GetValue<string>();
+        string? dbPath = args["dbPath"]?.GetValue<string>() ?? (File.Exists(_defaultDbPath) ? _defaultDbPath : null);
+        string? profile = args["profile"]?.GetValue<string>();
+        int maxFuncs = args["maxFunctions"]?.GetValue<int>() ?? 0;
+        int autoExplore = args["autoExploreSteps"]?.GetValue<int>() ?? 2;
+        bool preview = args["includePreview"]?.GetValue<bool>() ?? false;
+        int maxWidth = args["maxWidthChars"]?.GetValue<int>() ?? 0;
+
+        return EraTestEngine.Run(
+            gameDir: gameDir,
+            baselineDir: baselineDir,
+            dbPath: dbPath,
+            profile: EraTestEngine.ParseProfile(profile),
+            maxFunctions: maxFuncs,
+            autoExploreSteps: autoExplore,
+            includePreview: preview,
+            maxWidthChars: maxWidth);
     }
 
     private object CallRunBatch(JsonObject args)

@@ -222,7 +222,7 @@ public sealed class AgentNativeDiagnosticsTests
             File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "コード,1\nタイトル,Test\n");
             File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
                 @SYSTEM_TITLE
-                HTML_PRINT "<p align='center'><button value='0' pos='100'>[Start Game]</button></p>"
+                HTML_PRINT "<p align='center'><button value='0' title='Start'>[Start Game]</button></p>"
                 PRINTL テスト出力
                 QUIT
                 """);
