@@ -28,7 +28,7 @@ public static class Program
         {
             return cmd switch
             {
-                "init" => RunInit(GetArg("--game"), GetArg("--db") ?? "eraloc.db"),
+                "init" => RunInit(GetArg("--game"), GetArg("--db") ?? "eraloc.db", !args.Contains("--no-builtin-glossary")),
                 "stats" => RunStats(GetArg("--db") ?? "eraloc.db"),
                 "next-ir" => RunNextIr(
                     GetArg("--db") ?? "eraloc.db",
@@ -126,6 +126,9 @@ public static class Program
                     args.Contains("--preview"),
                     int.TryParse(GetArg("--max-width"), out int tmw) ? tmw : 0),
                 "lint" => RunLint(GetArg("--db") ?? "eraloc.db", int.TryParse(GetArg("--max-printc-width"), out int lpw) ? lpw : TranslationLinter.DefaultMaxPrintCWidth, int.TryParse(GetArg("--limit"), out int llim) ? llim : 200),
+                "glossary-seed" => RunGlossarySeed(
+                    GetArg("--db") ?? "eraloc.db",
+                    !args.Contains("--csv-only")),
                 "glossary-list" => RunGlossaryList(
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--table"),
@@ -182,10 +185,10 @@ public static class Program
         }
     }
 
-    private static int RunInit(string? gameDir, string dbPath)
+    private static int RunInit(string? gameDir, string dbPath, bool seedBuiltinGlossary)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
-        var result = HostWorkflows.Init(gameDir, dbPath, includeStats: false);
+        var result = HostWorkflows.Init(gameDir, dbPath, includeStats: false, seedBuiltinGlossary: seedBuiltinGlossary);
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             ok = result.Ok,
@@ -193,8 +196,16 @@ public static class Program
             functionCount = result.FunctionCount,
             occurrenceCount = result.OccurrenceCount,
             diagnostics = result.Diagnostics,
-            diff = result.Diff
+            diff = result.Diff,
+            builtinGlossary = result.BuiltinGlossary
         }, AgentTranslationDefaults.JsonOpts));
+        return 0;
+    }
+
+    private static int RunGlossarySeed(string dbPath, bool includeErbExact)
+    {
+        var report = HostWorkflows.SeedBuiltinGlossary(dbPath, includeErbExact);
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = true, dbPath, report }, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
 
@@ -613,6 +624,7 @@ public static class Program
                         [--max-funcs N] [--auto-explore N] [--preview] [--max-width N]  Unified tiered test engine
               verify    --game <dir> [--baseline <origDir>]  Standalone EmueraAnalyzer verification (prefer 'test')
               lint      --db <path> [--max-printc-width 28] [--limit 200]  Standalone SQLite lint (prefer 'test')
+              glossary-seed --db <path> [--csv-only]          Seed matching terms from built-in ERA dictionary
               glossary-list --db <path> [--table T] [--translated-only]  List glossary terms
               glossary-set  --db <path> [--table T --original O --translation X]  Upsert glossary terms
               run-batch   --game <dir> [--smoke] [--cases f.json] [--max-width N] [--overlay f.json] [--preview]  Custom batch cases / overlay test
