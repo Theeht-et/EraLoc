@@ -52,8 +52,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="EraTrans.Emuera" />
-    <InternalsVisibleTo Include="EraTrans.v2.Tests" />
+    <InternalsVisibleTo Include="EraLoc.Emuera" />
+    <InternalsVisibleTo Include="EraLoc.Tests" />
   </ItemGroup>
 
 </Project>
