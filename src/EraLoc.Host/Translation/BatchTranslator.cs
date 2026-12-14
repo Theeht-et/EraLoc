@@ -21,7 +21,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
     private readonly string _apiKey;
     private readonly string _model;
     private readonly int _maxRetries;
-    private bool _useJsonObjectResponseFormat;
+    private volatile bool _useJsonObjectResponseFormat;
 
     public OpenAiCompatibleLlmClient(
         string apiBase,
@@ -46,6 +46,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
     public async Task<string> CompleteAsync(string systemPrompt, string userPrompt, CancellationToken ct = default)
     {
         Exception? lastError = null;
+        bool downgradedResponseFormat = false;
 
         for (int attempt = 0; attempt <= _maxRetries; attempt++)
         {
@@ -76,12 +77,15 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                     return content ?? string.Empty;
                 }
 
-                // 部分老旧中转不支持 response_format: json_object，自动降级重试一次
-                if (_useJsonObjectResponseFormat &&
+                // 部分老旧中转不支持 response_format: json_object，自动降级重发（不消耗重试次数）
+                if (!downgradedResponseFormat &&
+                    _useJsonObjectResponseFormat &&
                     resp.StatusCode == HttpStatusCode.BadRequest &&
                     respText.Contains("response_format", StringComparison.OrdinalIgnoreCase))
                 {
+                    downgradedResponseFormat = true;
                     _useJsonObjectResponseFormat = false;
+                    attempt--;
                     continue;
                 }
 

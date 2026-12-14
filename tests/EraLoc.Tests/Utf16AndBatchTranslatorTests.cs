@@ -415,6 +415,46 @@ public sealed class Utf16AndBatchTranslatorTests
         }
     }
 
+    [Fact]
+    public async Task OpenAiCompatibleLlmClient_ResponseFormatFallback_SucceedsWithZeroRetries()
+    {
+        int calls = 0;
+        var handler = new StubHttpHandler(async req =>
+        {
+            calls++;
+            string body = await req.Content!.ReadAsStringAsync();
+            if (calls == 1)
+            {
+                Assert.Contains("response_format", body);
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("{\"error\":{\"message\":\"Unsupported parameter: response_format\"}}")
+                };
+            }
+
+            Assert.DoesNotContain("response_format", body);
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"choices\":[{\"message\":{\"content\":\"{\\\"2A\\\":\\\"测试\\\"}\"}}]}")
+            };
+        });
+
+        using var http = new System.Net.Http.HttpClient(handler);
+        using var client = new OpenAiCompatibleLlmClient("https://example.invalid/v1", "k", "m", httpClient: http, maxRetries: 0);
+        string result = await client.CompleteAsync("sys", "usr");
+
+        Assert.Equal("{\"2A\":\"测试\"}", result);
+        Assert.Equal(2, calls);
+    }
+
+    private sealed class StubHttpHandler(Func<System.Net.Http.HttpRequestMessage, Task<System.Net.Http.HttpResponseMessage>> onSend)
+        : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            CancellationToken cancellationToken) => onSend(request);
+    }
+
     private static List<(string Id, string Original)> ExtractIrEntries(string irPrompt)
     {
         var result = new List<(string, string)>();
