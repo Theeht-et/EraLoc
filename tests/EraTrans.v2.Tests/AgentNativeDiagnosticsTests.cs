@@ -506,6 +506,75 @@ public sealed class AgentNativeDiagnosticsTests
         }
     }
 
+    [Fact]
+    public void AstBranchPruner_ThinsLongConditions_CollapsesDeepNesting_And_GroupsConcatTerminator()
+    {
+        string root = CreateTempDir("eraloc_prune_ast_");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "CSV"));
+            Directory.CreateDirectory(Path.Combine(root, "ERB"));
+            File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "コード,1\nタイトル,テスト\n");
+            File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                IF FLAG:1 == 1 && FLAG:2 == 2 && FLAG:3 == 3 && FLAG:4 == 4 && FLAG:5 == 5 && FLAG:6 == 6
+                    IF CFLAG:0:10 == 1
+                        IF CFLAG:0:11 == 1
+                            IF CFLAG:0:12 == 1
+                                PRINTFORM %CALLNAME:MASTER%は
+                                PRINTFORML 深い分岐のテキスト
+                                PRINTDATAL
+                                    DATAFORM ランダムセリフＡ
+                                    DATAFORM ランダムセリフＢ
+                                ENDDATA
+                            ENDIF
+                        ENDIF
+                    ENDIF
+                ENDIF
+                FOR LOCAL, 0, 3
+                    PRINTL ループ内テキスト
+                NEXT
+                WAIT
+                QUIT
+                """);
+
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            var deepItem = bundle.Items.First(i => i.Original == "深い分岐のテキスト");
+            Assert.True(deepItem.BranchPath.Count <= 3);
+            Assert.Contains("...", deepItem.BranchPath[0]);
+            Assert.Equal("IF CFLAG:0:12 == 1", deepItem.BranchPath[^1]);
+
+            var dataItem = bundle.Items.First(i => i.Original == "ランダムセリフＡ");
+            Assert.Equal("PRINTDATA", dataItem.BlockLabel);
+
+            var loopItem = bundle.Items.First(i => i.Original == "ループ内テキスト");
+            Assert.Contains(loopItem.BranchPath, b => b == "FOR LOCAL");
+
+            var chunk = new AgentWorkChunk(
+                ChunkId: "prune_test",
+                FuncName: "SYSTEM_TITLE",
+                RelFile: "ERB/MAIN.ERB",
+                Tier: TranslationTier.L1_CoreSkeleton,
+                BlockLabel: null,
+                EstimatedTokens: 200,
+                Items: bundle.Items.Select(it => new AgentWorkItem(
+                    it.TextHash, it.Original, it.BranchPath, it.CsvField, it.CommandKind, it.RelFile, it.FuncName, it.BlockLabel)).ToList(),
+                GlossaryHints: []);
+
+            string ir = new PrunedIrProtocol().BuildIrFromChunk(chunk).IrPrompt;
+            Assert.Contains("[CONCAT_GROUP]", ir);
+            Assert.Contains("深い分岐のテキスト", ir);
+            Assert.Contains("[/CONCAT_GROUP]", ir);
+            Assert.Contains("# PRINTDATA", ir);
+            Assert.Contains("# FOR LOCAL", ir);
+            Assert.Contains("# NEXT", ir);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
     private static string CreateTempDir(string prefix)
     {
         string path = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N")[..8]);
