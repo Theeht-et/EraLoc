@@ -104,7 +104,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_verify",
-            description = "Run headless EmueraAnalyzer verification on a game directory, optionally diffing against an original baseline directory to detect newly introduced Level 2/3 errors.",
+            description = "Run standalone headless EmueraAnalyzer static verification on a game directory (prefer eraloc_test for routine testing; use this only for targeted static diagnostics).",
             inputSchema = new
             {
                 type = "object",
@@ -119,7 +119,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_lint",
-            description = "Run static translation linter (placeholder parity, \\@...\\@ balance, HTML_PRINT attributes, PRINTC half-width limits, glossary consistency) across translated entries in SQLite.",
+            description = "Run standalone SQLite translation linter (prefer eraloc_test for routine testing; use this for targeted lint-only checks).",
             inputSchema = new
             {
                 type = "object",
@@ -324,7 +324,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_run_batch",
-            description = "Execute batch test cases (or preset smoke mode when cases are omitted or smoke=true) in headless Emuera using snapshot/restore, runtime UI/placeholder assertions, and line coverage tracking.",
+            description = "Execute custom batch test cases in headless Emuera (prefer eraloc_test for routine fast/standard/full verification; use this when supplying custom test cases or overlays).",
             inputSchema = new
             {
                 type = "object",
@@ -386,7 +386,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_scan_unextracted",
-            description = "Scan .erb files for non-comment Japanese lines not extracted into eraloc.db (e.g. CALL arguments, RESULTS/LOCALS/CSTR assignments, multiline { ... } blocks, concatenated PRINTBUTTON) so the Agent can decide what to patch or ignore.",
+            description = "Scan .erb files for non-comment Japanese lines not extracted into eraloc.db (also included in eraloc_test profile=full; use this for targeted unextracted-line inspection).",
             inputSchema = new
             {
                 type = "object",

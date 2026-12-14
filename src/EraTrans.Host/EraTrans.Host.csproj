@@ -8,5 +8,6 @@
     <ProjectReference Include="..\EraTrans.Core\EraTrans.Core.csproj" />
     <ProjectReference Include="..\EraTrans.Emuera\EraTrans.Emuera.csproj" />
     <ProjectReference Include="..\EraTrans.Store\EraTrans.Store.csproj" />
+    <ProjectReference Include="..\..\vendor\Emuera.Core\Emuera.Core.csproj" />
   </ItemGroup>
 </Project>
