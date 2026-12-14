@@ -396,7 +396,7 @@ public sealed class AstAndStoreTests
 
             // 3. tools/list
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
-            Assert.Equal(23, listResp["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(24, listResp["result"]!["tools"]!.AsArray().Count);
 
             // 4. eraloc_init
             string callInit = JsonSerializer.Serialize(new
@@ -404,7 +404,7 @@ public sealed class AstAndStoreTests
                 jsonrpc = "2.0",
                 id = 3,
                 method = "tools/call",
-                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath } }
+                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath, seedBuiltinGlossary = false } }
             });
             var rInit = JsonNode.Parse(server.ProcessLine(callInit)!)!;
             var initPayload = JsonNode.Parse(rInit["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
@@ -976,7 +976,7 @@ public sealed class AstAndStoreTests
             server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 1, method = "tools/call",
-                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath } }
+                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath, seedBuiltinGlossary = false } }
             }));
 
             // Lease & commit both
@@ -1152,7 +1152,7 @@ public sealed class AstAndStoreTests
             server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 1, method = "tools/call",
-                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath } }
+                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath, seedBuiltinGlossary = false } }
             }));
 
             // 1. Invalid tier must return isError=true instead of silently falling back to L1_CoreSkeleton
@@ -1284,7 +1284,7 @@ public sealed class AstAndStoreTests
             server.ProcessLine(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 1, method = "tools/call",
-                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath } }
+                @params = new { name = "eraloc_init", arguments = new { gameDir = root, dbPath, seedBuiltinGlossary = false } }
             }));
 
             // Commit one item in SYSTEM/MAIN.ERB so we have mixed Translated + Pending

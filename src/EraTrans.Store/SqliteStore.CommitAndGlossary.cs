@@ -420,4 +420,163 @@ public sealed partial class SqliteStore
 
         return new LintReport(checkedCount, errorCount, warningCount, issues);
     }
+
+    public BuiltinGlossarySeedReport SeedBuiltinGlossary(
+        IReadOnlyDictionary<string, string> exactMap,
+        bool syncPendingCsv = true,
+        bool syncPendingExact = true)
+    {
+        if (exactMap.Count == 0)
+            return new BuiltinGlossarySeedReport(0, 0, 0);
+
+        int glossaryUpdated = 0;
+        int textsPreTranslated = 0;
+        int skippedExisting = 0;
+
+        using var tx = _conn.BeginTransaction();
+
+        // 1. Update extracted glossary rows (excluding CHARA character names and already verified/translated rows)
+        var glossaryUpdates = new List<(string Table, string Original, string Translation)>();
+        using (var gReadCmd = _conn.CreateCommand())
+        {
+            gReadCmd.Transaction = tx;
+            gReadCmd.CommandText = """
+                SELECT table_name, original, translation, verified
+                FROM glossary
+                WHERE UPPER(table_name) <> 'CHARA';
+                """;
+            using var r = gReadCmd.ExecuteReader();
+            while (r.Read())
+            {
+                string tbl = r.GetString(0);
+                string orig = r.GetString(1);
+                string curTr = r.GetString(2);
+                int verified = r.GetInt32(3);
+
+                if (!exactMap.TryGetValue(orig, out string? builtinTr) || string.IsNullOrWhiteSpace(builtinTr))
+                    continue;
+
+                if (verified == 1 || !string.IsNullOrWhiteSpace(curTr))
+                {
+                    skippedExisting++;
+                    continue;
+                }
+
+                glossaryUpdates.Add((tbl, orig, builtinTr));
+            }
+        }
+
+        if (glossaryUpdates.Count > 0)
+        {
+            using var gUpdCmd = _conn.CreateCommand();
+            gUpdCmd.Transaction = tx;
+            gUpdCmd.CommandText = """
+                UPDATE glossary
+                SET translation = $tr
+                WHERE table_name = $tbl
+                  AND original = $orig
+                  AND (translation = '' AND verified = 0);
+                """;
+            var pTr = gUpdCmd.Parameters.Add("$tr", SqliteType.Text);
+            var pTbl = gUpdCmd.Parameters.Add("$tbl", SqliteType.Text);
+            var pOrig = gUpdCmd.Parameters.Add("$orig", SqliteType.Text);
+
+            foreach (var (tbl, orig, tr) in glossaryUpdates)
+            {
+                pTr.Value = tr;
+                pTbl.Value = tbl;
+                pOrig.Value = orig;
+                glossaryUpdated += gUpdCmd.ExecuteNonQuery();
+            }
+        }
+
+        // 2. Pre-translate Pending texts whose full original text matches the built-in glossary
+        if (syncPendingCsv || syncPendingExact)
+        {
+            var pendingMatches = new List<(string Hash, string Translation)>();
+            using (var tReadCmd = _conn.CreateCommand())
+            {
+                tReadCmd.Transaction = tx;
+                tReadCmd.CommandText = """
+                    SELECT t.text_hash,
+                           t.original,
+                           t.stage,
+                           MAX(CASE WHEN o.command_kind = 'CSV' AND UPPER(COALESCE(o.csv_field, '')) NOT LIKE 'CHARA:%' THEN 1 ELSE 0 END) AS is_csv,
+                           MAX(CASE WHEN UPPER(COALESCE(o.csv_field, '')) LIKE 'CHARA:%' THEN 1 ELSE 0 END) AS is_chara_csv,
+                           COALESCE(MIN(o.command_kind), '') AS cmd_kind,
+                           COALESCE(MIN(o.rel_file), '') AS rel_file,
+                           COALESCE(MIN(o.func_name), '') AS func_name,
+                           COALESCE(MIN(o.line_no), 0) AS line_no
+                    FROM texts t
+                    LEFT JOIN occurrences o ON o.text_hash = t.text_hash
+                    WHERE t.placeholder_sig = ''
+                    GROUP BY t.text_hash;
+                    """;
+                using var r = tReadCmd.ExecuteReader();
+                while (r.Read())
+                {
+                    string hash = r.GetString(0);
+                    string orig = r.GetString(1);
+                    int stage = r.GetInt32(2);
+                    bool isCsv = r.GetInt32(3) == 1;
+                    bool isCharaCsv = r.GetInt32(4) == 1;
+                    string cmdKind = r.GetString(5);
+                    string relFile = r.GetString(6);
+                    string funcName = r.GetString(7);
+                    int lineNo = r.GetInt32(8);
+
+                    if (isCharaCsv)
+                        continue;
+
+                    if (!exactMap.TryGetValue(orig, out string? builtinTr) || string.IsNullOrWhiteSpace(builtinTr))
+                        continue;
+
+                    if (stage != (int)TextStage.Pending)
+                    {
+                        skippedExisting++;
+                        continue;
+                    }
+
+                    if ((isCsv && !syncPendingCsv) || (!isCsv && !syncPendingExact))
+                        continue;
+
+                    var issues = TranslationLinter.LintOccurrence(
+                        orig, builtinTr, cmdKind, TranslationLinter.DefaultMaxPrintCWidth, hash, relFile, funcName, lineNo);
+                    if (issues.Any(i => i.Severity == LintSeverity.Error))
+                        continue;
+
+                    pendingMatches.Add((hash, builtinTr));
+                }
+            }
+
+            if (pendingMatches.Count > 0)
+            {
+                string now = DateTime.UtcNow.ToString("O");
+                using var tUpdCmd = _conn.CreateCommand();
+                tUpdCmd.Transaction = tx;
+                tUpdCmd.CommandText = """
+                    UPDATE texts
+                    SET translation = $tr,
+                        stage = 1,
+                        updated_utc = $utc
+                    WHERE text_hash = $h
+                      AND stage = 0;
+                    """;
+                var pTr = tUpdCmd.Parameters.Add("$tr", SqliteType.Text);
+                var pUtc = tUpdCmd.Parameters.Add("$utc", SqliteType.Text);
+                var pHash = tUpdCmd.Parameters.Add("$h", SqliteType.Text);
+                pUtc.Value = now;
+
+                foreach (var (hash, tr) in pendingMatches)
+                {
+                    pTr.Value = tr;
+                    pHash.Value = hash;
+                    textsPreTranslated += tUpdCmd.ExecuteNonQuery();
+                }
+            }
+        }
+
+        tx.Commit();
+        return new BuiltinGlossarySeedReport(glossaryUpdated, textsPreTranslated, skippedExisting);
+    }
 }
