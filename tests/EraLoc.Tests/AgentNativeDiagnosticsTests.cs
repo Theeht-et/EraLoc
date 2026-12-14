@@ -13,7 +13,7 @@ namespace EraLoc.Tests;
 public sealed class AgentNativeDiagnosticsTests
 {
     [Fact]
-    public void SourceWriteBack_PreservesCstrCsv_AndReportsPreservedCountWithoutPaddingMutation()
+    public void SourceWriteBack_PreservesCstrCsv_WithDefaultAlignmentCompensation()
     {
         string root = CreateTempDir("eraloc_wb_src_");
         string outDir = CreateTempDir("eraloc_wb_out_");
