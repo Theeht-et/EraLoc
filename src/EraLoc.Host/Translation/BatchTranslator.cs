@@ -21,13 +21,15 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
     private readonly string _apiKey;
     private readonly string _model;
     private readonly int _maxRetries;
+    private volatile bool _useJsonObjectResponseFormat;
 
     public OpenAiCompatibleLlmClient(
         string apiBase,
         string apiKey,
         string model,
         HttpClient? httpClient = null,
-        int maxRetries = 3)
+        int maxRetries = 3,
+        bool useJsonObjectResponseFormat = true)
     {
         if (string.IsNullOrWhiteSpace(apiBase)) throw new ArgumentException("API base URL is required.", nameof(apiBase));
         if (string.IsNullOrWhiteSpace(model)) throw new ArgumentException("Model name is required.", nameof(model));
@@ -36,30 +38,21 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
         _apiKey = apiKey;
         _model = model;
         _maxRetries = Math.Max(0, maxRetries);
+        _useJsonObjectResponseFormat = useJsonObjectResponseFormat;
         _ownsHttp = httpClient is null;
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
     }
 
     public async Task<string> CompleteAsync(string systemPrompt, string userPrompt, CancellationToken ct = default)
     {
-        var payload = new
-        {
-            model = _model,
-            temperature = 0.2,
-            messages = new object[]
-            {
-                new { role = "system", content = systemPrompt },
-                new { role = "user", content = userPrompt }
-            }
-        };
-
-        string jsonBody = JsonSerializer.Serialize(payload);
         Exception? lastError = null;
+        bool downgradedResponseFormat = false;
 
         for (int attempt = 0; attempt <= _maxRetries; attempt++)
         {
             ct.ThrowIfCancellationRequested();
 
+            string jsonBody = BuildRequestJson(systemPrompt, userPrompt, _useJsonObjectResponseFormat);
             using var req = new HttpRequestMessage(HttpMethod.Post, _endpoint);
             req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
             if (!string.IsNullOrWhiteSpace(_apiKey))
@@ -82,6 +75,18 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
                         .GetString();
 
                     return content ?? string.Empty;
+                }
+
+                // 部分老旧中转不支持 response_format: json_object，自动降级重发（不消耗重试次数）
+                if (!downgradedResponseFormat &&
+                    _useJsonObjectResponseFormat &&
+                    resp.StatusCode == HttpStatusCode.BadRequest &&
+                    respText.Contains("response_format", StringComparison.OrdinalIgnoreCase))
+                {
+                    downgradedResponseFormat = true;
+                    _useJsonObjectResponseFormat = false;
+                    attempt--;
+                    continue;
                 }
 
                 bool retryable = resp.StatusCode == HttpStatusCode.TooManyRequests ||
@@ -109,6 +114,33 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient, IDisposable
         throw lastError ?? new InvalidOperationException("LLM request failed after retries.");
     }
 
+    private string BuildRequestJson(string systemPrompt, string userPrompt, bool withJsonObjectFormat)
+    {
+        var messages = new object[]
+        {
+            new { role = "system", content = systemPrompt },
+            new { role = "user", content = userPrompt }
+        };
+
+        if (withJsonObjectFormat)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                model = _model,
+                temperature = 0.2,
+                response_format = new { type = "json_object" },
+                messages
+            });
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            model = _model,
+            temperature = 0.2,
+            messages
+        });
+    }
+
     public void Dispose()
     {
         if (_ownsHttp) _http.Dispose();
@@ -122,7 +154,9 @@ public sealed record BatchTranslateOptions(
     int MaxChunks = 0,
     int Concurrency = 1,
     bool CsvFirst = true,
-    bool DryRun = false
+    bool DryRun = false,
+    string? FilePrefix = null,
+    int LeaseSeconds = 600
 );
 
 public sealed record BatchProgressUpdate(
@@ -147,7 +181,6 @@ public sealed record BatchTranslateReport(
     int RetriedCount,
     int RepairedCount,
     int PropagatedOccurrences,
-    int CsvGlossaryAccepted,
     int ConcurrencyUsed,
     double ElapsedSeconds,
     bool StoppedDueToZeroProgress,
@@ -156,6 +189,11 @@ public sealed record BatchTranslateReport(
     string? SampleUserPrompt = null
 );
 
+/// <summary>
+/// 外部 API 批量翻译执行器：
+/// 与 Agent 路线完全共用 PrunedIrProtocol 的租约领批次（BuildNextIr）、提交门禁（CommitIr）与释放（ReleaseBatch），
+/// 仅把中间“读取 IR -> 生成 JSON 译文”这一步交由外部 OpenAI 兼容接口执行。
+/// </summary>
 public sealed class BatchTranslator
 {
     private readonly SqliteStore _store;
@@ -176,48 +214,42 @@ public sealed class BatchTranslator
         var sw = Stopwatch.StartNew();
         int concurrency = Math.Max(1, options.Concurrency);
         var warnings = new List<string>();
-
-        int chunksProcessed = 0;
-        int itemsAttempted = 0;
-        int acceptedTotal = 0;
-        int rejectedTotal = 0;
-        int retriedTotal = 0;
-        int repairedTotal = 0;
-        int propagatedTotal = 0;
-        int csvGlossaryAccepted = 0;
-        bool stoppedZeroProgress = false;
-        string? sampleSys = null;
-        string? sampleUser = null;
+        var proto = new PrunedIrProtocol();
 
         if (options.DryRun)
         {
-            AgentWorkChunk? chunk = null;
-            if (options.CsvFirst)
-            {
-                chunk = _store.GetNextWorkChunk(TranslationTier.L1_CoreSkeleton, options.MaxChars, options.MaxEntries, csvOnly: true)
-                        ?? _store.GetNextWorkChunk(options.Tier, options.MaxChars, options.MaxEntries, csvOnly: true);
-            }
-            chunk ??= _store.GetNextWorkChunk(options.Tier, options.MaxChars, options.MaxEntries);
+            var payload = proto.BuildNextIr(
+                _store,
+                options.Tier,
+                options.MaxChars,
+                options.MaxEntries,
+                options.CsvFirst,
+                options.FilePrefix,
+                options.LeaseSeconds);
 
-            if (chunk is not null)
+            string? sampleSys = null;
+            string? sampleUser = null;
+            int chunks = 0;
+            int items = 0;
+            if (payload is not null)
             {
                 sampleSys = BuildSystemPrompt();
-                sampleUser = BuildUserPrompt(chunk);
-                chunksProcessed = 1;
-                itemsAttempted = chunk.Items.Count;
+                sampleUser = payload.IrPrompt;
+                chunks = 1;
+                items = payload.ItemCount;
+                _store.ReleaseBatch(payload.BatchId);
             }
 
             return new BatchTranslateReport(
                 Tier: options.Tier,
                 DryRun: true,
-                ChunksProcessed: chunksProcessed,
-                ItemsAttempted: itemsAttempted,
+                ChunksProcessed: chunks,
+                ItemsAttempted: items,
                 AcceptedCount: 0,
                 RejectedCount: 0,
                 RetriedCount: 0,
                 RepairedCount: 0,
                 PropagatedOccurrences: 0,
-                CsvGlossaryAccepted: 0,
                 ConcurrencyUsed: concurrency,
                 ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
                 StoppedDueToZeroProgress: false,
@@ -230,246 +262,191 @@ public sealed class BatchTranslator
         if (_llm is null)
             throw new InvalidOperationException("ILlmClient is required when DryRun is false.");
 
-        var excludedHashes = new HashSet<string>(StringComparer.Ordinal);
+        int chunksClaimed = 0;
+        int chunksProcessed = 0;
+        int itemsAttempted = 0;
+        int acceptedTotal = 0;
+        int rejectedTotal = 0;
+        int retriedTotal = 0;
+        int repairedTotal = 0;
+        int propagatedTotal = 0;
+        bool stoppedZeroProgress = false;
 
-        async Task RunPhaseAsync(TranslationTier phaseTier, string phaseName, bool? csvOnly)
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        string sysPrompt = BuildSystemPrompt();
+
+        async Task WorkerAsync()
         {
-            int claimedInPhase = 0;
-            using var phaseCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-
-            async Task WorkerAsync()
+            while (!runCts.Token.IsCancellationRequested)
             {
-                while (!phaseCts.Token.IsCancellationRequested)
+                PrunedIrPayload? payload;
+                await _storeLock.WaitAsync(runCts.Token).ConfigureAwait(false);
+                try
                 {
-                    AgentWorkChunk? chunk;
-                    await _storeLock.WaitAsync(phaseCts.Token).ConfigureAwait(false);
+                    if (stoppedZeroProgress) break;
+                    if (options.MaxChunks > 0 && chunksClaimed >= options.MaxChunks)
+                        break;
+
+                    payload = proto.BuildNextIr(
+                        _store,
+                        options.Tier,
+                        options.MaxChars,
+                        options.MaxEntries,
+                        options.CsvFirst,
+                        options.FilePrefix,
+                        options.LeaseSeconds);
+
+                    if (payload is null)
+                        break;
+
+                    chunksClaimed++;
+                }
+                finally
+                {
+                    _storeLock.Release();
+                }
+
+                int chunkAccepted = 0;
+                int chunkRetried = 0;
+                int chunkRepaired = 0;
+                int chunkUnresolvedRejected = 0;
+                int chunkPropagated = 0;
+                var chunkWarnings = new List<string>();
+                string? batchStatus = "leased";
+
+                try
+                {
+                    string rawResponse = await _llm.CompleteAsync(sysPrompt, payload.IrPrompt, runCts.Token).ConfigureAwait(false);
+
+                    CommitIrReport commitReport;
+                    await _storeLock.WaitAsync(runCts.Token).ConfigureAwait(false);
                     try
                     {
-                        if (stoppedZeroProgress) break;
-                        if (options.MaxChunks > 0 && chunksProcessed + claimedInPhase >= options.MaxChunks)
-                            break;
-
-                        chunk = _store.GetNextWorkChunk(
-                            phaseTier,
-                            options.MaxChars,
-                            options.MaxEntries,
-                            csvOnly: csvOnly,
-                            excludeHashes: excludedHashes);
-
-                        if (chunk is null) break;
-
-                        claimedInPhase++;
-                        foreach (var item in chunk.Items)
-                            excludedHashes.Add(item.Hash);
+                        commitReport = proto.CommitIr(_store, payload.BatchId, rawResponse, allowPartial: true);
                     }
                     finally
                     {
                         _storeLock.Release();
                     }
 
-                    var irProtocol = new PrunedIrProtocol();
-                    var irPayload = irProtocol.BuildIrFromChunk(chunk);
-                    string sysPrompt = BuildSystemPrompt();
-                    string userPrompt = irPayload.IrPrompt;
-                    string rawResponse = await _llm.CompleteAsync(sysPrompt, userPrompt, phaseCts.Token).ConfigureAwait(false);
+                    chunkAccepted += commitReport.AcceptedCount;
+                    chunkPropagated += commitReport.PropagatedOccurrences;
+                    batchStatus = commitReport.BatchStatus;
+                    CollectCommitWarnings(payload.BatchId, commitReport, chunkWarnings);
 
-                    var parsedWithIds = PrunedIrProtocol.ParseIdTranslations(rawResponse, irPayload.IdMap);
-                    var parsedItems = parsedWithIds.Select(x => x.Commit).ToList();
-
-                    int chunkAccepted = 0;
-                    int chunkRetried = 0;
-                    int chunkRepaired = 0;
-                    int chunkUnresolvedRejected = 0;
-                    int chunkPropagated = 0;
-                    var chunkWarnings = new List<string>();
-                    var committedHashes = new HashSet<string>(StringComparer.Ordinal);
-
-                    if (parsedItems.Count > 0)
+                    int failedCount = commitReport.LinterRejectedCount + commitReport.StoreRejectedCount;
+                    if (failedCount > 0)
                     {
-                        var idByHash = new Dictionary<string, string>(StringComparer.Ordinal);
-                        foreach (var (sid, meta) in irPayload.IdMap)
-                            idByHash[meta.Hash] = sid;
+                        chunkRetried = failedCount;
+                        string repairPrompt = BuildRepairPrompt(commitReport);
+                        string repairResponse = await _llm.CompleteAsync(sysPrompt, repairPrompt, runCts.Token).ConfigureAwait(false);
 
-                        CommitReport commitReport;
-                        await _storeLock.WaitAsync(phaseCts.Token).ConfigureAwait(false);
+                        CommitIrReport repairReport;
+                        await _storeLock.WaitAsync(runCts.Token).ConfigureAwait(false);
                         try
                         {
-                            commitReport = _store.CommitTranslations(parsedItems, strict: true, checkGlossary: true);
+                            repairReport = proto.CommitIr(_store, payload.BatchId, repairResponse, allowPartial: true);
                         }
                         finally
                         {
                             _storeLock.Release();
                         }
 
-                        chunkAccepted += commitReport.AcceptedCount;
-                        chunkPropagated += commitReport.PropagatedOccurrences;
-                        if (commitReport.Warnings is { Count: > 0 })
-                        {
-                            foreach (var w in commitReport.Warnings)
-                            {
-                                string tag = !string.IsNullOrEmpty(w.TextHash) && idByHash.TryGetValue(w.TextHash, out var sid) ? sid : (w.TextHash ?? "");
-                                chunkWarnings.Add($"Chunk {chunk.ChunkId} [{tag}] {w.Code}: {w.Message}");
-                            }
-                        }
-                        var rejectedSet = commitReport.Rejections.Select(r => r.Hash).ToHashSet(StringComparer.Ordinal);
-                        foreach (var p in parsedItems)
-                        {
-                            if (!rejectedSet.Contains(p.Hash))
-                                committedHashes.Add(p.Hash);
-                        }
-
-                        if (commitReport.RejectedCount > 0)
-                        {
-                            chunkRetried = commitReport.RejectedCount;
-
-                            var rejectedIdMap = new Dictionary<string, PrunedIrEntryMeta>(StringComparer.OrdinalIgnoreCase);
-                            foreach (var r in commitReport.Rejections)
-                            {
-                                if (idByHash.TryGetValue(r.Hash, out var sid) && irPayload.IdMap.TryGetValue(sid, out var meta))
-                                    rejectedIdMap[sid] = meta;
-                            }
-
-                            var retryUserPrompt = BuildRepairPrompt(commitReport.Rejections, irPayload.IdMap, idByHash, parsedItems);
-                            string repairResponse = await _llm.CompleteAsync(sysPrompt, retryUserPrompt, phaseCts.Token).ConfigureAwait(false);
-
-                            var repairedWithIds = PrunedIrProtocol.ParseIdTranslations(repairResponse, rejectedIdMap);
-                            var repairedItems = repairedWithIds.Select(x => x.Commit).ToList();
-                            if (repairedItems.Count > 0)
-                            {
-                                CommitReport repairReport;
-                                await _storeLock.WaitAsync(phaseCts.Token).ConfigureAwait(false);
-                                try
-                                {
-                                    repairReport = _store.CommitTranslations(repairedItems, strict: true, checkGlossary: true);
-                                }
-                                finally
-                                {
-                                    _storeLock.Release();
-                                }
-
-                                if (repairReport.Warnings is { Count: > 0 })
-                                {
-                                    foreach (var w in repairReport.Warnings)
-                                    {
-                                        string tag = !string.IsNullOrEmpty(w.TextHash) && idByHash.TryGetValue(w.TextHash, out var sid) ? sid : (w.TextHash ?? "");
-                                        chunkWarnings.Add($"Chunk {chunk.ChunkId} [{tag}] {w.Code}: {w.Message}");
-                                    }
-                                }
-
-                                chunkAccepted += repairReport.AcceptedCount;
-                                chunkRepaired = repairReport.AcceptedCount;
-                                chunkPropagated += repairReport.PropagatedOccurrences;
-                                chunkUnresolvedRejected = repairReport.RejectedCount;
-
-                                var stillRejected = repairReport.Rejections.Select(r => r.Hash).ToHashSet(StringComparer.Ordinal);
-                                foreach (var r in repairedItems)
-                                {
-                                    if (!stillRejected.Contains(r.Hash))
-                                        committedHashes.Add(r.Hash);
-                                }
-
-                                foreach (var rej in repairReport.Rejections)
-                                {
-                                    chunkWarnings.Add($"Chunk {chunk.ChunkId} hash {rej.Hash} still rejected after retry: {rej.Reason}");
-                                }
-                            }
-                            else
-                            {
-                                chunkUnresolvedRejected = commitReport.RejectedCount;
-                                chunkWarnings.Add($"Chunk {chunk.ChunkId} repair response returned 0 valid items for {commitReport.RejectedCount} rejected hashes.");
-                            }
-                        }
-                    }
-                    else
-                    {
-                        chunkWarnings.Add($"Chunk {chunk.ChunkId} returned 0 parseable translation items.");
-                    }
-
-                    BatchProgressUpdate? progressUpdate = null;
-                    await _storeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-                    try
-                    {
-                        chunksProcessed++;
-                        itemsAttempted += chunk.Items.Count;
-                        acceptedTotal += chunkAccepted;
-                        retriedTotal += chunkRetried;
-                        repairedTotal += chunkRepaired;
-                        rejectedTotal += chunkUnresolvedRejected;
-                        propagatedTotal += chunkPropagated;
-
-                        foreach (var w in chunkWarnings)
-                            warnings.Add(w);
-
-                        // Allow un-committed items to be claimed again if another worker retries
-                        foreach (var item in chunk.Items)
-                        {
-                            if (!committedHashes.Contains(item.Hash))
-                                excludedHashes.Remove(item.Hash);
-                        }
-
-                        if (csvOnly == true)
-                        {
-                            csvGlossaryAccepted += chunkAccepted;
-                        }
-
-                        if (chunkAccepted == 0)
-                        {
-                            stoppedZeroProgress = true;
-                            warnings.Add($"Zero-progress guard triggered on chunk {chunk.ChunkId} ({chunk.RelFile}): aborting batch to prevent infinite loop.");
-                            phaseCts.Cancel();
-                        }
-                        else if (onProgress is not null)
-                        {
-                            var stats = _store.GetStats();
-                            progressUpdate = new BatchProgressUpdate(
-                                Phase: phaseName,
-                                ChunksProcessed: chunksProcessed,
-                                ChunkAccepted: chunkAccepted,
-                                ChunkAttempted: chunk.Items.Count,
-                                ChunkRepaired: chunkRepaired,
-                                TotalAccepted: acceptedTotal,
-                                TotalPendingRemaining: stats.PendingUnique,
-                                Elapsed: sw.Elapsed,
-                                RelFile: chunk.RelFile
-                            );
-                        }
-                    }
-                    finally
-                    {
-                        _storeLock.Release();
-                    }
-
-                    if (progressUpdate is not null)
-                    {
-                        onProgress!(progressUpdate);
+                        chunkAccepted += repairReport.AcceptedCount;
+                        chunkRepaired = repairReport.AcceptedCount;
+                        chunkPropagated += repairReport.PropagatedOccurrences;
+                        chunkUnresolvedRejected = repairReport.LinterRejectedCount + repairReport.StoreRejectedCount;
+                        batchStatus = repairReport.BatchStatus;
+                        CollectCommitWarnings(payload.BatchId, repairReport, chunkWarnings);
                     }
                 }
-            }
+                catch (OperationCanceledException)
+                {
+                    await ReleaseBatchSafeAsync(payload.BatchId).ConfigureAwait(false);
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    chunkWarnings.Add($"Batch {payload.BatchId} ({payload.RelFile}) failed: {ex.Message}");
+                }
 
-            var workers = Enumerable.Range(0, concurrency).Select(_ => WorkerAsync()).ToArray();
+                // 未完全提交的批次主动释放租约，退回待翻池供后续或 Agent 接手
+                if (!string.Equals(batchStatus, "committed", StringComparison.OrdinalIgnoreCase))
+                {
+                    await ReleaseBatchSafeAsync(payload.BatchId).ConfigureAwait(false);
+                }
+
+                BatchProgressUpdate? progressUpdate = null;
+                await _storeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                try
+                {
+                    chunksProcessed++;
+                    itemsAttempted += payload.ItemCount;
+                    acceptedTotal += chunkAccepted;
+                    retriedTotal += chunkRetried;
+                    repairedTotal += chunkRepaired;
+                    rejectedTotal += chunkUnresolvedRejected;
+                    propagatedTotal += chunkPropagated;
+
+                    foreach (var w in chunkWarnings)
+                        warnings.Add(w);
+
+                    if (chunkAccepted == 0)
+                    {
+                        stoppedZeroProgress = true;
+                        warnings.Add($"Zero-progress guard triggered on batch {payload.BatchId} ({payload.RelFile}): aborting batch to prevent infinite loop.");
+                        runCts.Cancel();
+                    }
+                    else if (onProgress is not null)
+                    {
+                        var stats = _store.GetStats();
+                        string phase = payload.RelFile.EndsWith(".csv", StringComparison.OrdinalIgnoreCase) ? "CSV-Glossary" : "ERB";
+                        progressUpdate = new BatchProgressUpdate(
+                            Phase: phase,
+                            ChunksProcessed: chunksProcessed,
+                            ChunkAccepted: chunkAccepted,
+                            ChunkAttempted: payload.ItemCount,
+                            ChunkRepaired: chunkRepaired,
+                            TotalAccepted: acceptedTotal,
+                            TotalPendingRemaining: stats.PendingUnique,
+                            Elapsed: sw.Elapsed,
+                            RelFile: payload.RelFile
+                        );
+                    }
+                }
+                finally
+                {
+                    _storeLock.Release();
+                }
+
+                if (progressUpdate is not null)
+                {
+                    onProgress!(progressUpdate);
+                }
+            }
+        }
+
+        async Task ReleaseBatchSafeAsync(string batchId)
+        {
+            await _storeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             try
             {
-                await Task.WhenAll(workers).ConfigureAwait(false);
+                _store.ReleaseBatch(batchId);
             }
-            catch (OperationCanceledException) when (stoppedZeroProgress && !ct.IsCancellationRequested)
+            finally
             {
-                // Graceful stop triggered by zero-progress guard
+                _storeLock.Release();
             }
         }
 
-        if (options.CsvFirst)
+        var workers = Enumerable.Range(0, concurrency).Select(_ => WorkerAsync()).ToArray();
+        try
         {
-            await RunPhaseAsync(TranslationTier.L1_CoreSkeleton, "CSV-Glossary", csvOnly: true).ConfigureAwait(false);
-            if (!stoppedZeroProgress && (options.MaxChunks <= 0 || chunksProcessed < options.MaxChunks) &&
-                options.Tier != TranslationTier.L1_CoreSkeleton)
-            {
-                await RunPhaseAsync(options.Tier, "CSV-Glossary", csvOnly: true).ConfigureAwait(false);
-            }
+            await Task.WhenAll(workers).ConfigureAwait(false);
         }
-
-        if (!stoppedZeroProgress && (options.MaxChunks <= 0 || chunksProcessed < options.MaxChunks))
+        catch (OperationCanceledException) when (stoppedZeroProgress && !ct.IsCancellationRequested)
         {
-            await RunPhaseAsync(options.Tier, "ERB", csvOnly: null).ConfigureAwait(false);
+            // Zero-progress guard graceful stop
         }
 
         return new BatchTranslateReport(
@@ -482,14 +459,28 @@ public sealed class BatchTranslator
             RetriedCount: retriedTotal,
             RepairedCount: repairedTotal,
             PropagatedOccurrences: propagatedTotal,
-            CsvGlossaryAccepted: csvGlossaryAccepted,
             ConcurrencyUsed: concurrency,
             ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
             StoppedDueToZeroProgress: stoppedZeroProgress,
-            Warnings: warnings,
-            SampleSystemPrompt: sampleSys,
-            SampleUserPrompt: sampleUser
+            Warnings: warnings
         );
+    }
+
+    private static void CollectCommitWarnings(string batchId, CommitIrReport report, List<string> target)
+    {
+        if (report.Warnings is { Count: > 0 })
+        {
+            foreach (var w in report.Warnings)
+                target.Add($"Batch {batchId} [{w.Id}] {w.Reason}");
+        }
+        foreach (var r in report.LinterRejections)
+        {
+            target.Add($"Batch {batchId} [{r.Id}] {r.Reason}");
+        }
+        foreach (var r in report.StoreRejections)
+        {
+            target.Add($"Batch {batchId} hash {r.Hash} rejected: {r.Reason}");
+        }
     }
 
     public static string BuildSystemPrompt()
@@ -504,7 +495,7 @@ public sealed class BatchTranslator
             - `[=] ... -> (同[2A])`: already deduplicated reference; DO NOT output an entry for `[=]`.
 
             Strict rules:
-            1. Output ONLY a valid JSON object mapping each 2-char ID to its Simplified Chinese translation, e.g. {"2A":"...","B9":"..."}. Do not include markdown fences or extra text.
+            1. Output ONLY a valid JSON object mapping each 2-char ID to its Simplified Chinese translation, e.g. {"2A":"...","B9":"..."}.
             2. Preserve EVERY Emuera placeholder and formatting expression verbatim and in the exact same count/order:
                - `%...%` (e.g. %CALLNAME:MASTER%, %NAME:TARGET%, %"",10,LEFT%)
                - `{...}` (e.g. {LOCAL}, {ARG:0})
@@ -513,35 +504,51 @@ public sealed class BatchTranslator
             """;
     }
 
-    public static string BuildUserPrompt(AgentWorkChunk chunk)
+    private static string BuildRepairPrompt(CommitIrReport commitReport)
     {
-        return new PrunedIrProtocol().BuildIrFromChunk(chunk).IrPrompt;
-    }
-
-    private static string BuildRepairPrompt(
-        IReadOnlyList<CommitRejection> rejections,
-        IReadOnlyDictionary<string, PrunedIrEntryMeta> idMap,
-        IReadOnlyDictionary<string, string> idByHash,
-        List<AgentCommitItem> previousCommits)
-    {
-        var prevByHash = previousCommits.ToDictionary(c => c.Hash, StringComparer.Ordinal);
-        var failed = rejections.Select(r =>
+        var rejected = new List<object>();
+        foreach (var l in commitReport.LinterRejections)
         {
-            string sid = idByHash.TryGetValue(r.Hash, out var mappedId) ? mappedId : r.Hash;
-            string original = idMap.TryGetValue(sid, out var meta) ? meta.Original : "";
-            return new
+            rejected.Add(new
             {
-                id = sid,
-                original,
-                previousTranslation = prevByHash.TryGetValue(r.Hash, out var prev) ? prev.Translation : "",
-                error = r.Reason
-            };
-        });
+                id = l.Id,
+                original = l.Original,
+                previousTranslation = l.Translation,
+                error = l.Reason
+            });
+        }
+
+        if (commitReport.StoreRejectionDetails is { Count: > 0 })
+        {
+            foreach (var d in commitReport.StoreRejectionDetails)
+            {
+                rejected.Add(new
+                {
+                    id = d.Id,
+                    original = d.Original,
+                    previousTranslation = d.Translation,
+                    error = d.Reason
+                });
+            }
+        }
+        else
+        {
+            foreach (var s in commitReport.StoreRejections)
+            {
+                rejected.Add(new
+                {
+                    id = s.Hash,
+                    original = "",
+                    previousTranslation = "",
+                    error = s.Reason
+                });
+            }
+        }
 
         var payload = new
         {
-            instruction = "Fix the rejected translations below so that every placeholder signature matches `original` exactly. Output ONLY a JSON object mapping each 2-char ID to its fixed translation, e.g. {\"2A\":\"...\"}.",
-            rejectedItems = failed
+            instruction = "Fix the rejected translations below so that every placeholder signature and format rule matches `original` exactly. Output ONLY a JSON object mapping each 2-char ID to its fixed translation.",
+            rejectedItems = rejected
         };
 
         return JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts);

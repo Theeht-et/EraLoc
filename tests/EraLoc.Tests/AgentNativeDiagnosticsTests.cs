@@ -13,7 +13,7 @@ namespace EraLoc.Tests;
 public sealed class AgentNativeDiagnosticsTests
 {
     [Fact]
-    public void SourceWriteBack_PreservesCstrCsv_AndReportsPreservedCountWithoutPaddingMutation()
+    public void SourceWriteBack_PreservesCstrCsv_WithDefaultAlignmentCompensation()
     {
         string root = CreateTempDir("eraloc_wb_src_");
         string outDir = CreateTempDir("eraloc_wb_out_");
@@ -56,7 +56,7 @@ public sealed class AgentNativeDiagnosticsTests
             Assert.Equal(0, commitReport.RejectedCount);
 
             var defaultOpts = new WriteBackOptions();
-            Assert.False(defaultOpts.CompensateAlignmentPadding);
+            Assert.True(defaultOpts.CompensateAlignmentPadding);
 
             var wbReport = new SourceWriteBack().ApplyToDirectory(
                 root,

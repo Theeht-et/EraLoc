@@ -130,7 +130,7 @@ public sealed record WriteBackOccurrence(
 );
 
 public sealed record WriteBackOptions(
-    bool CompensateAlignmentPadding = false
+    bool CompensateAlignmentPadding = true
 );
 
 public sealed record WriteBackSkippedItem(

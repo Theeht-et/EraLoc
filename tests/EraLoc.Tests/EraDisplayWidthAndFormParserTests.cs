@@ -108,27 +108,21 @@ public sealed class EraDisplayWidthAndFormParserTests
     [Fact]
     public void AlignmentPaddingCompensator_Uses_Accurate_BoxDrawing_And_CP932_Widths()
     {
-        // "│…■" 宽度为 2 + 2 + 2 = 6；"│测试" 宽度为 2 + 4 = 6 -> delta = 0，无需增删空格
-        string line = "PRINTFORML │…■  | 次の列";
-        var (adjusted, consumed) = AlignmentPaddingCompensator.CompensateSpan(
-            line,
-            spanStart: 11,
-            spanEnd: 14,
-            original: "│…■",
-            translation: "│测试");
-        Assert.Equal("│测试", adjusted);
-        Assert.Equal(0, consumed);
+        // "│…■" 宽度为 2 + 2 + 2 = 6；"│测试" 宽度为 2 + 4 = 6 -> 内部 3 空格保持 3 空格
+        bool changed1 = AlignmentPaddingCompensator.TryCompensateInternalColumnPadding(
+            "│…■   | 次の列",
+            "│测试   | 下一列",
+            out string adjusted1);
+        Assert.False(changed1);
+        Assert.Equal("│测试   | 下一列", adjusted1);
 
-        // "▶HP▅" 宽度为 1 + 2 + 1 = 4；"▶血" 宽度为 1 + 2 = 3 -> 后续有分栏 "|"，应补 1 个空格
-        string line2 = "PRINTFORML ▶HP▅  | 状态";
-        var (adjusted2, consumed2) = AlignmentPaddingCompensator.CompensateSpan(
-            line2,
-            spanStart: 11,
-            spanEnd: 15,
-            original: "▶HP▅",
-            translation: "▶血");
-        Assert.Equal("▶血 ", adjusted2);
-        Assert.Equal(0, consumed2);
+        // "▶HP▅" 宽度为 1 + 2 + 1 = 4；"▶血" 宽度为 1 + 2 = 3 -> 原内部 3 空格应补到 4 空格以对齐 "|"
+        bool changed2 = AlignmentPaddingCompensator.TryCompensateInternalColumnPadding(
+            "▶HP▅   | 状態",
+            "▶血   | 状态",
+            out string adjusted2);
+        Assert.True(changed2);
+        Assert.Equal("▶血    | 状态", adjusted2);
     }
 
     [Fact]
