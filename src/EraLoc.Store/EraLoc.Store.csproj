@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>EraLoc.Store</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <ProjectReference Include="..\EraLoc.Core\EraLoc.Core.csproj" />
+  </ItemGroup>
+</Project>

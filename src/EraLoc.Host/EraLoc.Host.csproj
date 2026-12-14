@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>EraLoc.Host</RootNamespace>
+    <AssemblyName>eraloc</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\EraLoc.Core\EraLoc.Core.csproj" />
+    <ProjectReference Include="..\EraLoc.Emuera\EraLoc.Emuera.csproj" />
+    <ProjectReference Include="..\EraLoc.Store\EraLoc.Store.csproj" />
+    <ProjectReference Include="..\..\vendor\Emuera.Core\Emuera.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\builtin_glossary.tsv" LogicalName="EraLoc.Host.Assets.builtin_glossary.tsv" />
+  </ItemGroup>
+</Project>

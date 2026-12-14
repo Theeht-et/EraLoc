@@ -8,7 +8,7 @@
 
 ### 1. 补齐 `_Replace.csv` 与 `GameBase.csv` 内置 UI 字段
 - **现状问题**：
-  - `src/EraTrans.Emuera/CsvExtractor.cs` 目前将 `_REPLACE` 列入 `SkippedCsvFiles`，但 `vendor/Emuera/Runtime/Config/ConfigData.cs`（`replaceArray`）中存在多条玩家直接可见的 UI 文案。
+  - `src/EraLoc.Emuera/CsvExtractor.cs` 目前将 `_REPLACE` 列入 `SkippedCsvFiles`，但 `vendor/Emuera/Runtime/Config/ConfigData.cs`（`replaceArray`）中存在多条玩家直接可见的 UI 文案。
   - `GameBase.csv` 目前仅抽取 `タイトル`/`TITLE` 与 `作者`/`AUTHOR`，未抽取 `vendor/Emuera/Runtime/Script/Data/GameBase.cs` 支持的窗口标题与追加信息。
 - **待实现内容**：
   - 在 `CsvExtractor.cs` 中有选择地抽取 `_Replace.csv` 的纯展示键（跳过数值/颜色/逻辑配置项）：
@@ -41,14 +41,14 @@
 
 ## P1：门禁与排版对齐升级
 
-### 4. 动态读取 `emuera.config` 的 `PRINTC` 宽度与行宽上限（`ConfigData.cs`）
+### 4. ~~动态读取 `emuera.config` 的 `PRINTC` 宽度与行宽上限（`ConfigData.cs`）~~（已完成）
 - **现状问题**：
   - `TranslationLinter` 当前硬编码 `DefaultMaxPrintCWidth = 28`，而不同游戏会在 `emuera.config` 中自定义 `PRINTCの文字数`（`PrintCLength`，默认 `25`，大型游戏常调至 `30`–`40`）与 `PRINTCを並べる数`（`PrintCPerLine`，默认 `3`）。
 - **待实现内容**：
   - 解析目标游戏目录下的 `emuera.config`（兼容日文键与 `emuera.em` 英文键），读取 `PrintCLength` 与 `PrintCPerLine`。
   - 在 `PrunedIrProtocol`（`[ALIGN_C:MAX<N>]`）、`eraloc_lint` 与 `eraloc_run_batch`（默认 `maxLineWidthChars = PrintCLength * PrintCPerLine`）中优先采用该游戏的真实配置，降低误报/漏报。
 
-### 5. `apply` 回写阶段的字体配置检测与适配（`ConfigCode.FontName`）
+### 5. ~~`apply` 回写阶段的字体配置检测与适配（`ConfigCode.FontName`）~~（已完成）
 - **现状问题**：
   - 原版日文游戏通常在 `emuera.config` 中固定 `フォント名` 为 `ＭＳ ゴシック`。写回简体中文后，在部分环境会触发字体回退，引起等宽错位或生僻字缺字。
 - **待实现内容**：

@@ -5,15 +5,15 @@
 
 ## 核心功能
 
-- **AST 语义提取与分层去重（`EraTrans.Emuera` + `EraTrans.Store`）**
+- **AST 语义提取与分层去重（`EraLoc.Emuera` + `EraLoc.Store`）**
   - 基于 `Emuera.Core` 真实语法树与调用图分析可达性，自动按 `L0–L3` 分层并过滤纯噪点。
   - 原生兼容 UTF-8 / Shift-JIS / UTF-16 LE & BE；核心系统 CSV 默认采用 `AliasSidecar`（写出译文 CSV 并自动生成 `.als` 日文别名文件兼容 `emuera.em`）。
   - 单一 SQLite WAL 数据库存储，入库去重、写回自动传播到所有相同出现位置。
-- **专为 AI Agent 设计的 Pruned-IR 并发协议（`EraTrans.Host`）**
+- **专为 AI Agent 设计的 Pruned-IR 并发协议（`EraLoc.Host`）**
   - 采用极简 **Pruned-IR** 格式（2 位字母数字短编号、`[GLOSSARY]` 术语提示、`[CONCAT_GROUP]`、`IF/CASE` 分支上下文），大幅减少 Token 消耗。
   - 基于服务端 `ir_batches` 租约与 `filePrefix` 分片过滤，支持多子代理并发领批翻译不撞车。
   - 配备上下文浏览（`inspect-context`）、源码行读取（`read-source`）、未提取扫描（`scan-unextracted`）、提取诊断与误杀排查（`diagnostics`）、Agent 自定义 `CALL` 白/黑名单规则（`set-call-rules`）、文件进度统计（`progress-by-file`）、单条修正与回退（`query` / `update-text` / `reset-texts`）等 Agent 原生自愈工具。
-- **严格格式门禁与无头真机校验（`EraTrans.Core` + `EraTrans.Emuera`）**
+- **严格格式门禁与无头真机校验（`EraLoc.Core` + `EraLoc.Emuera`）**
   - 提交与静态检查统一走 `TranslationLinter`（校验 `%...%`、`{...}`、`\@...@\` 平衡、`HTML_PRINT` 属性、宽度对齐与 CSV 术语一致性）。
   - 支持源码安全回写（禁止覆盖原游戏目录）与统一分级测试引擎 `eraloc test` / `eraloc_test`（`fast` / `standard` / `full`，集成 Lint、增量/全量静态基线差分、无头运行时冒烟、`HTML_PRINT` 校验、覆盖率追踪与未提取扫描；亦支持 `run-batch` 自定义测试用例）。
 

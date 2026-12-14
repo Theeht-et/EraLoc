@@ -5,7 +5,7 @@
       "args": [
         "run",
         "--project",
-        "src/EraTrans.Host",
+        "src/EraLoc.Host",
         "--configuration",
         "Release",
         "--",

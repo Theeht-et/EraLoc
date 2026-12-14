@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>EraLoc.Emuera</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\EraLoc.Core\EraLoc.Core.csproj" />
+    <ProjectReference Include="..\..\vendor\Emuera.Core\Emuera.Core.csproj" />
+  </ItemGroup>
+</Project>

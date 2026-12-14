@@ -10,11 +10,11 @@ When acting as a localization agent via the `eraloc` MCP server (configured in `
 
 1. Build or verify the project once if needed:
    ```bash
-   dotnet test EraTrans.v2.sln --configuration Release
+   dotnet test EraLoc.sln --configuration Release
    ```
 2. Initialize (or refresh) the SQLite localization database from the target game directory:
    - MCP: `eraloc_init` with `{"gameDir": "<path-to-game>", "dbPath": "eraloc.db"}` (auto-seeds matching terms and exact `Pending` entries from the built-in ERA dictionary unless `seedBuiltinGlossary: false`; use `eraloc_glossary_seed` on existing DBs)
-   - CLI: `dotnet run --project src/EraTrans.Host -- init --game "<path-to-game>" --db eraloc.db`
+   - CLI: `dotnet run --project src/EraLoc.Host -- init --game "<path-to-game>" --db eraloc.db`
 3. Inspect progress and existing glossary terms:
    - `eraloc_stats` (`dbPath`)
    - `eraloc_progress_by_file` (`dbPath`, optional `tier` / `groupDepth` / `onlyPending`) to plan `filePrefix` sharding
@@ -31,7 +31,7 @@ CSV tables (`Abl.csv`, `Talent.csv`, `Train.csv`, `Item.csv`, `Flag.csv`, `Chara
 
 1. Lease the next chunk (CSV terms are prioritized automatically before ERB in each tier):
    - MCP: `eraloc_next_ir` with `{"tier": "L1_CoreSkeleton", "maxEntries": 80}` (returns `BatchId` and `IrPrompt`; no external `idMap` needed)
-   - CLI: `dotnet run --project src/EraTrans.Host -- next-ir --db eraloc.db --tier L1_CoreSkeleton`
+   - CLI: `dotnet run --project src/EraLoc.Host -- next-ir --db eraloc.db --tier L1_CoreSkeleton`
 2. Translate concisely and consistently (keep UI/stat labels short and natural).
 3. Commit via `eraloc_commit_ir` with `{"batchId": "<BatchId>", "translations": {"2A": "..."}}` (or CLI `commit-ir --db eraloc.db --batch <BatchId> --in tr.json`). Committed CSV terms automatically sync into the `glossary` table and appear in `[GLOSSARY]` hints in subsequent ERB chunks.
 4. Optionally pin or adjust critical terms via `eraloc_glossary_upsert`.
@@ -64,12 +64,12 @@ For each chunk:
 
 1. **Apply Write-Back**:
    - MCP: `eraloc_apply` with `{"gameDir": "<source-game>", "outDir": "<output-dir>", "dbPath": "eraloc.db"}` (optionally pass `"verify": true` for fast incremental static baseline check).
-   - CLI: `dotnet run --project src/EraTrans.Host -- apply --game "<source-game>" --out "<output-dir>" --db eraloc.db`
+   - CLI: `dotnet run --project src/EraLoc.Host -- apply --game "<source-game>" --out "<output-dir>" --db eraloc.db`
    - By default (`csvMode: "AliasSidecar"`), core identifier CSVs (`Abl`, `Talent`, `Item`, `Chara*`, etc.) are written in the target language while generating `.als` Japanese alias sidecar files for `emuera.em` script compatibility (with `PreserveOriginal` / `OverwriteRaw` available via `--csv-mode`). Returns structured `SkippedItems` (with `Reason` and `Hint`) if any occurrence could not be patched.
 2. **Unified Tiered Testing (`eraloc_test` / `eraloc test`)**:
    - Prefer `eraloc_test` as the single entry point for routine verification:
      - MCP: `eraloc_test` with `{"gameDir": "<output-dir>", "baselineDir": "<source-game>", "dbPath": "eraloc.db", "profile": "standard"}`
-     - CLI: `dotnet run --project src/EraTrans.Host -- test --game "<output-dir>" --baseline "<source-game>" --db eraloc.db --profile standard`
+     - CLI: `dotnet run --project src/EraLoc.Host -- test --game "<output-dir>" --baseline "<source-game>" --db eraloc.db --profile standard`
    - Profiles:
      - `fast`: DB lint + incremental static baseline diff + title runtime smoke test.
      - `standard` (default): `+` DB-targeted translated function probing, `HTML_PRINT` validation, auto-explore button steps, residual Japanese check, and translated-line coverage cross-check.
