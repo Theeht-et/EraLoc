@@ -91,7 +91,12 @@ public static class Program
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--out"),
                     preserveCsvIdentifiers: !args.Contains("--raw-csv"),
-                    verify: args.Contains("--verify")),
+                    verify: args.Contains("--verify"),
+                    csvMode: args.Contains("--raw-csv")
+                        ? CsvWriteBackMode.OverwriteRaw
+                        : args.Contains("--preserve-csv")
+                            ? CsvWriteBackMode.PreserveOriginal
+                            : CsvWriteBackMode.AliasSidecar),
                 "query" => RunQuery(
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--file"),
@@ -304,12 +309,13 @@ public static class Program
         string dbPath,
         string? outDir,
         bool preserveCsvIdentifiers,
-        bool verify)
+        bool verify,
+        CsvWriteBackMode? csvMode = null)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         if (string.IsNullOrWhiteSpace(outDir)) return Fail("Missing --out <dir>");
 
-        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath, preserveCsvIdentifiers, verify);
+        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath, preserveCsvIdentifiers, verify, csvMode);
         Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
         return result.Ok ? 0 : 2;
     }

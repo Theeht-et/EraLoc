@@ -210,7 +210,7 @@ public sealed partial class SqliteStore
         return result;
     }
 
-    public int UpsertGlossaryEntries(IEnumerable<GlossaryEntry> entries)
+    public int UpsertGlossaryEntries(IEnumerable<GlossaryEntry> entries, bool syncPending = false)
     {
         int count = 0;
         using var tx = _conn.BeginTransaction();
@@ -228,16 +228,56 @@ public sealed partial class SqliteStore
         var pTr = cmd.Parameters.Add("$tr", SqliteType.Text);
         var pVer = cmd.Parameters.Add("$ver", SqliteType.Integer);
 
+        using var syncTextsCmd = _conn.CreateCommand();
+        syncTextsCmd.Transaction = tx;
+        syncTextsCmd.CommandText = """
+            UPDATE texts
+            SET translation = $tr,
+                stage = CASE
+                    WHEN $ver = 1 THEN 2
+                    WHEN stage = -1 THEN -1
+                    ELSE 1
+                END,
+                updated_utc = $utc
+            WHERE original = $orig
+              AND (stage >= 1 OR ($syncPending = 1 AND stage = 0))
+              AND EXISTS (
+                  SELECT 1 FROM occurrences o
+                  WHERE o.text_hash = texts.text_hash
+                    AND o.command_kind = 'CSV'
+              );
+            """;
+        var stTr = syncTextsCmd.Parameters.Add("$tr", SqliteType.Text);
+        var stVer = syncTextsCmd.Parameters.Add("$ver", SqliteType.Integer);
+        var stUtc = syncTextsCmd.Parameters.Add("$utc", SqliteType.Text);
+        var stOrig = syncTextsCmd.Parameters.Add("$orig", SqliteType.Text);
+        var stSyncPending = syncTextsCmd.Parameters.Add("$syncPending", SqliteType.Integer);
+        stSyncPending.Value = syncPending ? 1 : 0;
+
+        string now = DateTime.UtcNow.ToString("O");
         foreach (var e in entries)
         {
             if (string.IsNullOrWhiteSpace(e.Table) || string.IsNullOrWhiteSpace(e.Original))
                 continue;
+            string orig = e.Original.Trim();
+            string tr = e.Translation.Trim();
+            int ver = e.Verified ? 1 : 0;
+
             pTbl.Value = e.Table.Trim().ToUpperInvariant();
-            pOrig.Value = e.Original.Trim();
-            pTr.Value = e.Translation.Trim();
-            pVer.Value = e.Verified ? 1 : 0;
+            pOrig.Value = orig;
+            pTr.Value = tr;
+            pVer.Value = ver;
             cmd.ExecuteNonQuery();
             count++;
+
+            if (!string.IsNullOrEmpty(tr))
+            {
+                stTr.Value = tr;
+                stVer.Value = ver;
+                stUtc.Value = now;
+                stOrig.Value = orig;
+                syncTextsCmd.ExecuteNonQuery();
+            }
         }
 
         tx.Commit();
