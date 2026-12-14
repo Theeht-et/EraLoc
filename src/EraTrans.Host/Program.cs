@@ -600,6 +600,7 @@ public static class Program
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
               apply     --game <dir> --db <path> --out <dir>  Write translations back (preserves CSV IDs by default)
                         [--raw-csv] [--verify]
+              test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]  Unified tiered test engine
               verify    --game <dir> [--baseline <origDir>]  Run headless EmueraAnalyzer verification
               lint      --db <path> [--max-printc-width 28] [--limit 200]  Run static format & width lint
               glossary-list --db <path> [--table T] [--translated-only]  List glossary terms
