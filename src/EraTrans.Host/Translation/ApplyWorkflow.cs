@@ -66,9 +66,15 @@ public static class ApplyWorkflow
         var lintReport = store.LintTranslations(
             maxPrintCWidth: maxPrintCWidth,
             maxIssues: AgentTranslationDefaults.DefaultLintLimit);
-        EmueraBaselineDiffReport? verifyDiff = verify
-            ? new EmueraVerifier().VerifyWithBaseline(outDir, gameDir)
-            : null;
+        EmueraBaselineDiffReport? verifyDiff = null;
+        if (verify)
+        {
+            var targets = store.GetTranslatedTestTargets(maxFunctions: 500);
+            var verifier = new EmueraVerifier();
+            verifyDiff = targets.TranslatedErbFiles.Count > 0
+                ? verifier.VerifyTargetsWithBaseline(outDir, gameDir, targets.TranslatedErbFiles)
+                : verifier.VerifyWithBaseline(outDir, gameDir);
+        }
 
         bool ok = lintReport.ErrorCount == 0
             && (verifyDiff is null || (verifyDiff.NewLevel2 <= 0 && verifyDiff.NewLevel3 <= 0));

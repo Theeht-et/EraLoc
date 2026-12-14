@@ -185,11 +185,15 @@ public static class EraTestEngine
                     staticIssues++;
                 }
 
-                bool staticOk = diff.NewLevel2 <= 0 && diff.NewLevel3 <= 0;
+                string staticStatus = diff.NewLevel3 > 0
+                    ? "failed"
+                    : diff.NewLevel2 > 0
+                        ? "warning"
+                        : "passed";
                 string modeLabel = useIncremental ? $"incremental ({dbTargets!.TranslatedErbFiles.Count} files)" : $"full ({diff.Report.FileCount} files)";
                 stages.Add(new EraTestStageSummary(
                     Stage: "static",
-                    Status: staticOk ? "passed" : "failed",
+                    Status: staticStatus,
                     ElapsedMs: Math.Round(staticSw.Elapsed.TotalMilliseconds, 1),
                     IssueCount: staticIssues,
                     Summary: $"{modeLabel}: newL2={diff.NewLevel2}, newL3={diff.NewLevel3} (baseline L2={diff.Baseline.Level2Count})."));
@@ -211,9 +215,14 @@ public static class EraTestEngine
                         Message: d.Message));
                     staticIssues++;
                 }
+                string noBaseStatus = rep.Level3Count > 0
+                    ? "failed"
+                    : rep.Level2Count > 0
+                        ? "warning"
+                        : "passed";
                 stages.Add(new EraTestStageSummary(
                     Stage: "static",
-                    Status: rep.Success ? "passed" : "failed",
+                    Status: noBaseStatus,
                     ElapsedMs: Math.Round(staticSw.Elapsed.TotalMilliseconds, 1),
                     IssueCount: staticIssues,
                     Summary: $"Full verify without baseline ({rep.FileCount} files): L2={rep.Level2Count}, L3={rep.Level3Count}."));

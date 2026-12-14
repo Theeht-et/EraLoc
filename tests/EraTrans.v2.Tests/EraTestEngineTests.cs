@@ -163,4 +163,48 @@ public sealed class EraTestEngineTests
         var issues = payload["issues"]!.AsArray();
         Assert.Contains(issues, i => i!["stage"]!.GetValue<string>() == "unextracted" && i["code"]!.GetValue<string>() == "UNEXTRACTED_JAPANESE");
     }
+
+    [Fact]
+    public void StandardProfile_ReportsWarningStatus_NotFailed_WhenOnlyNewLevel2StaticWarningOccurs()
+    {
+        using var scope = new TestTempScope("eraloc_te_l2warn_");
+        string baseDir = scope.CreateSubDir("base");
+        string outDir = scope.OutDir;
+        string dbPath = scope.DbPath;
+
+        Directory.CreateDirectory(Path.Combine(baseDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(baseDir, "ERB"));
+        File.WriteAllText(Path.Combine(baseDir, "CSV", "GameBase.csv"), "コード,1\nタイトル,TestGame\n");
+        File.WriteAllText(Path.Combine(baseDir, "ERB", "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL こんにちは
+            QUIT
+            """);
+
+        var extract = new AstExtractor().ExtractFromGame(baseDir);
+        using (var store = new SqliteStore(dbPath))
+        {
+            store.SaveExtraction(extract);
+            var item = Assert.Single(store.QueryTexts(limit: 10).Items, i => i.Original == "こんにちは");
+            store.CommitTranslations([new AgentCommitItem(item.TextHash, "你好", TextStage.Translated)]);
+        }
+
+        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath, preserveCsvIdentifiers: true, verify: true);
+        Assert.True(apply.Ok);
+
+        // 注入一个仅产生 Level 2 警告的未知预处理命令
+        File.AppendAllText(Path.Combine(outDir, "ERB", "MAIN.ERB"), "\n@EXTRA_WARN\nIF FLAG:0 == 1\n    PRINTL 测试\n");
+
+        var report = EraTestEngine.Run(
+            gameDir: outDir,
+            baselineDir: baseDir,
+            dbPath: dbPath,
+            profile: EraTestProfile.Standard);
+
+        Assert.True(report.Ok);
+        Assert.Equal(0, report.ErrorCount);
+        Assert.True(report.WarningCount >= 1);
+        var staticStage = Assert.Single(report.Stages, s => s.Stage == "static");
+        Assert.Equal("warning", staticStage.Status);
+    }
 }
