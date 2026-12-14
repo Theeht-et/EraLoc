@@ -53,8 +53,11 @@ public sealed class TranslationLinterTests
         Assert.Empty(TranslationLinter.ValidateCommit("【効果】攻撃力(+30%)", "【效果】攻击力(+30%)", "RETURNF"));
         Assert.Empty(TranslationLinter.ValidateCommit("+20%、防御力+25%", "+20%、防御力+25%", "RETURNF"));
 
-        // 原文本身含字面量 % 时，译文同样保留 % 不应触发 UNCLOSED_PERCENT
+        // 原文本身含单个或多个字面量 % 时，译文同样保留 % 不应触发 UNCLOSED_PERCENT 或 PLACEHOLDER_MISMATCH
         Assert.Empty(TranslationLinter.ValidateCommit("成功率50%", "成功率50%", "PRINTFORML"));
+        Assert.Empty(TranslationLinter.ValidateCommit("成功率50%、失敗率50%", "成功率50%、失败率50%", "PRINTFORML"));
+        Assert.Empty(TranslationLinter.ValidateCommit("+20%、攻撃力+25%", "+20%、攻击力+25%", "PRINTFORML"));
+        Assert.Empty(TranslationLinter.ValidateCommit("%CALLNAME:MASTER%は50%の確率で%ABL:0%", "%CALLNAME:MASTER%有50%的概率触发%ABL:0%", "PRINTFORML"));
 
         // 原文无未闭合 % 但译文引入未闭合 % 时仍应拦截
         var broken = TranslationLinter.ValidateCommit("こんにちは", "%CALLNAME:MASTER 你好", "PRINTFORML");

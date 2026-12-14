@@ -300,6 +300,14 @@ public static class EraFormParser
                     continue;
                 }
 
+                // 数字紧跟的 %（如 50%、+30%）按字面量百分号处理，避免跨句误配对成 %expr%
+                if (i > start && char.IsDigit(s[i - 1]))
+                {
+                    textSb.Append(c);
+                    i++;
+                    continue;
+                }
+
                 int closeIdx = FindClosingDelimiterRespectingQuotes(s, i + 1, end, '%');
                 if (closeIdx < 0)
                 {
