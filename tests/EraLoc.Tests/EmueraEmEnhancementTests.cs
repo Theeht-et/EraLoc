@@ -77,8 +77,8 @@ public sealed class EmueraEmEnhancementTests
             occurrences,
             new WriteBackOptions(PreserveCsvIdentifiers: true, CsvMode: CsvWriteBackMode.PreserveOriginal));
 
-        Assert.Equal(1, report.AppliedCount);
-        Assert.Equal(1, report.PreservedCsvCount);
+        Assert.Equal(1, report.AppliedOccurrences);
+        Assert.Equal(1, report.PreservedCsvOccurrences);
 
         string writtenReplace = File.ReadAllText(Path.Combine(outDir, "CSV", "_Replace.csv"));
         Assert.Contains("システムメニュー0,从头开始", writtenReplace);
@@ -116,7 +116,7 @@ public sealed class EmueraEmEnhancementTests
         };
 
         var report = new SourceWriteBack().ApplyToDirectory(gameDir, outDir, occurrences);
-        Assert.Equal(3, report.AppliedCount);
+        Assert.Equal(3, report.AppliedOccurrences);
 
         string writtenErh = File.ReadAllText(Path.Combine(outDir, "ERB", "Header.erh"));
         Assert.Contains("#DEFINE TITLE_MSG \"标题消息\"", writtenErh);
