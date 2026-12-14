@@ -65,7 +65,7 @@ For each chunk:
 1. **Apply Write-Back**:
    - MCP: `eraloc_apply` with `{"gameDir": "<source-game>", "outDir": "<output-dir>", "dbPath": "eraloc.db"}`.
    - CLI: `dotnet run --project src/EraLoc.Host -- apply --game "<source-game>" --out "<output-dir>" --db eraloc.db`
-   - By default (`csvMode: "AliasSidecar"`), core identifier CSVs (`Abl`, `Talent`, `Item`, `Chara*`, etc.) are written in the target language while generating `.als` Japanese alias sidecar files for `emuera.em` script compatibility (with `PreserveOriginal` / `OverwriteRaw` available via `--csv-mode`). Returns structured `SkippedItems` (with `Reason` and `Hint`) if any occurrence could not be patched.
+   - Core identifier CSVs (`Abl`, `Talent`, `Item`, `Chara*`, etc.) are always written in the target language with `.als` Japanese alias sidecar files for `emuera.em` script compatibility. Returns structured `SkippedItems` (with `Reason` and `Hint`) if any occurrence could not be patched.
 2. **Unified Tiered Testing (`eraloc_test` / `eraloc test`)**:
    - Prefer `eraloc_test` as the single entry point for routine verification:
      - MCP: `eraloc_test` with `{"gameDir": "<output-dir>", "baselineDir": "<source-game>", "dbPath": "eraloc.db", "profile": "standard"}`

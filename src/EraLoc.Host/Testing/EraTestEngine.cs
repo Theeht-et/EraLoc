@@ -399,7 +399,7 @@ public static class EraTestEngine
                 var rtErrors = issues.Where(i => i.Stage == "runtime" && i.Severity == "error").ToList();
                 bool onlyUnimplementedErrors = rtErrors.Count > 0
                     && rtErrors.All(e => e.Code == "RUNTIME_ERROR")
-                    && rtErrors.Any(e => IsUnimplementedError(e.Message));
+                    && rtErrors.GroupBy(e => e.Function ?? string.Empty, StringComparer.OrdinalIgnoreCase).All(g => g.Any(e => IsUnimplementedError(e.Message)));
                 if (onlyUnimplementedErrors && !string.IsNullOrWhiteSpace(baselineDir))
                 {
                     checkBaselineUnimplemented = true;
