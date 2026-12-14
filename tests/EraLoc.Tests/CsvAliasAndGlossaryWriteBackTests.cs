@@ -61,7 +61,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
                 Assert.Equal(4, commitReport.AcceptedCount);
             }
 
-            var applyResult = ApplyWorkflow.Execute(root, outDir, dbPath, preserveCsvIdentifiers: true, verify: true);
+            var applyResult = ApplyWorkflow.Execute(root, outDir, dbPath, verify: true);
 
             Assert.True(applyResult.Ok);
             Assert.Equal(0, applyResult.NewLevel2);
@@ -122,7 +122,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
                 Assert.Contains(occs, o => o.Original == "技巧" && o.Translation == "技艺");
             }
 
-            var res = ApplyWorkflow.Execute(root, outDir, dbPath, preserveCsvIdentifiers: true, verify: false);
+            var res = ApplyWorkflow.Execute(root, outDir, dbPath, verify: false);
             Assert.True(res.Ok);
             Assert.Contains("0,技艺", File.ReadAllText(Path.Combine(outDir, "CSV", "Abl.csv")));
             Assert.Contains("0,技巧", File.ReadAllText(Path.Combine(outDir, "CSV", "Abl.als")));
@@ -190,7 +190,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
                     new WriteBackOccurrence("CSV/_Rename.csv", 1, 2, 6, "レイセン", "铃仙"),
                     new WriteBackOccurrence("CSV/Chara/Chara100.csv", 2, 3, 7, "レイセン", "铃仙")
                 ],
-                new WriteBackOptions(PreserveCsvIdentifiers: true, CsvMode: CsvWriteBackMode.AliasSidecar));
+                new WriteBackOptions());
 
             Assert.Equal(1, writeBack.AppliedOccurrences);
             Assert.Equal(1, writeBack.PreservedCsvOccurrences);
@@ -203,5 +203,29 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
             try { if (Directory.Exists(outDir)) Directory.Delete(outDir, true); } catch { }
             try { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); if (Directory.Exists(dbDir)) Directory.Delete(dbDir, true); } catch { }
         }
+    }
+
+    [Fact]
+    public void TrainCsv_IsIncludedInCoreIdentifierAliasSidecarWriteBack()
+    {
+        using var scope = new TestTempScope("eraloc_train_als_");
+        string root = scope.CreateSubDir("game");
+        string outDir = scope.CreateSubDir("out");
+        Directory.CreateDirectory(Path.Combine(root, "CSV"));
+        Directory.CreateDirectory(Path.Combine(root, "ERB"));
+        File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "タイトル,Test\n");
+        File.WriteAllText(Path.Combine(root, "CSV", "Train.csv"), "0,愛撫\n");
+        File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), "@SYSTEM_TITLE\nPRINTFORML %TRAINNAME:0%\nRETURN\n");
+
+        var extract = new AstExtractor().ExtractFromGame(root);
+        using var store = new SqliteStore(scope.DbPath);
+        store.SaveExtraction(extract);
+        var trainItem = Assert.Single(store.QueryTexts(relFile: "Train.csv", limit: 10).Items, i => i.Original == "愛撫");
+        store.CommitTranslations([new AgentCommitItem(trainItem.TextHash, "爱抚", TextStage.Translated)], strict: true);
+
+        var report = ApplyWorkflow.Execute(root, outDir, scope.DbPath, verify: false);
+        Assert.Equal(1, report.Report.GeneratedAliasFiles);
+        Assert.Contains("0,爱抚", File.ReadAllText(Path.Combine(outDir, "CSV", "Train.csv")));
+        Assert.Contains("0,愛撫", File.ReadAllText(Path.Combine(outDir, "CSV", "Train.als")));
     }
 }

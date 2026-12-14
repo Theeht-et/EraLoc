@@ -59,7 +59,7 @@ public sealed class EraTestEngineTests
             store.CommitTranslations(commits);
         }
 
-        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath, preserveCsvIdentifiers: true, verify: false);
+        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath, verify: false);
         Assert.True(apply.Ok);
 
         var report = EraTestEngine.Run(
@@ -126,7 +126,7 @@ public sealed class EraTestEngineTests
             store.CommitTranslations([new AgentCommitItem(item.TextHash, "你好", TextStage.Translated)]);
         }
 
-        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath, preserveCsvIdentifiers: true, verify: false);
+        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath, verify: false);
         Assert.True(apply.Ok);
 
         // 注入一条未提取的日文硬编码文本，验证 full 档位的 unextracted 扫描
@@ -189,7 +189,7 @@ public sealed class EraTestEngineTests
             store.CommitTranslations([new AgentCommitItem(item.TextHash, "你好", TextStage.Translated)]);
         }
 
-        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath, preserveCsvIdentifiers: true, verify: true);
+        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath, verify: true);
         Assert.True(apply.Ok);
 
         // 注入一个仅产生 Level 2 警告的未知预处理命令
