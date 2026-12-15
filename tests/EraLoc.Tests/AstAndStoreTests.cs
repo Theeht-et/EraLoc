@@ -436,7 +436,7 @@ public sealed class AstAndStoreTests
             Assert.Null(nextPayload["payload"]!["IdMap"]);
             string batchId = nextPayload["payload"]!["BatchId"]!.GetValue<string>();
             string irPrompt = nextPayload["payload"]!["IrPrompt"]!.GetValue<string>();
-            var idMatch = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\](?:\[[^\]]+\])*\s*体力");
+            var idMatch = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{3}\.[0-9A-Za-z]{2})\](?:\[[^\]]+\])*\s*体力");
             Assert.True(idMatch.Success, $"Could not find short ID for 体力 in IrPrompt: {irPrompt}");
             string csvId = idMatch.Groups[1].Value;
 
@@ -1011,8 +1011,8 @@ public sealed class AstAndStoreTests
             string batchId = nextPayload["payload"]!["BatchId"]!.GetValue<string>();
             string irPrompt = nextPayload["payload"]!["IrPrompt"]!.GetValue<string>();
 
-            var id1 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\]\s*最初のテスト").Groups[1].Value;
-            var id2 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\]\s*二番目のテスト").Groups[1].Value;
+            var id1 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{3}\.[0-9A-Za-z]{2})\]\s*最初のテスト").Groups[1].Value;
+            var id2 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{3}\.[0-9A-Za-z]{2})\]\s*二番目のテスト").Groups[1].Value;
 
             server.ProcessLine(JsonSerializer.Serialize(new
             {
@@ -1194,8 +1194,8 @@ public sealed class AstAndStoreTests
             var nextPayload = JsonNode.Parse(rNext["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
             string batchId = nextPayload["payload"]!["BatchId"]!.GetValue<string>();
             string irPrompt = nextPayload["payload"]!["IrPrompt"]!.GetValue<string>();
-            string id1 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\]\s*テスト一行目").Groups[1].Value;
-            string id2 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{2})\]\s*テスト二行目").Groups[1].Value;
+            string id1 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{3}\.[0-9A-Za-z]{2})\]\s*テスト一行目").Groups[1].Value;
+            string id2 = System.Text.RegularExpressions.Regex.Match(irPrompt, @"\[([0-9A-Za-z]{3}\.[0-9A-Za-z]{2})\]\s*テスト二行目").Groups[1].Value;
 
             var rStatsLeased = JsonNode.Parse(server.ProcessLine(JsonSerializer.Serialize(new
             {

@@ -139,7 +139,7 @@ public sealed partial class SqliteStore
         bool? csvOnly,
         string? filePrefix,
         int leaseSeconds,
-        Func<AgentWorkChunk, IReadOnlyList<IrBatchItem>> itemMapper,
+        Func<AgentWorkChunk, string, IReadOnlyList<IrBatchItem>> itemMapper,
         IReadOnlySet<string>? excludeHashes = null)
     {
         if (leaseSeconds <= 0) leaseSeconds = 600;
@@ -172,8 +172,8 @@ public sealed partial class SqliteStore
                 return null;
             }
 
-            var mappedItems = itemMapper(chunk);
             string batchId = $"b_{Guid.NewGuid():N}"[..16];
+            var mappedItems = itemMapper(chunk, batchId);
 
             using (var insBatch = _conn.CreateCommand())
             {
