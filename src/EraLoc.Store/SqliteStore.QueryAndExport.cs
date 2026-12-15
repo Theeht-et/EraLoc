@@ -899,6 +899,66 @@ public sealed partial class SqliteStore
             TranslatedErbLines: lines);
     }
 
+    public IReadOnlyList<AgentWorkItem> GetPendingWorkItems(
+        TranslationTier? tier = null,
+        string? filePrefix = null,
+        bool? csvOnly = null)
+    {
+        var where = new List<string> { "t.stage = 0" };
+        using var cmd = _conn.CreateCommand();
+
+        if (tier.HasValue)
+        {
+            where.Add("t.tier = $tier");
+            cmd.Parameters.AddWithValue("$tier", (int)tier.Value);
+        }
+        if (csvOnly == true)
+            where.Add("o.command_kind = 'CSV'");
+        else if (csvOnly == false)
+            where.Add("o.command_kind != 'CSV'");
+
+        if (!string.IsNullOrWhiteSpace(filePrefix))
+        {
+            where.Add("o.rel_file LIKE $filePrefix ESCAPE '\\'");
+            string normalized = filePrefix.Replace('\\', '/')
+                .Replace("\\", "\\\\")
+                .Replace("%", "\\%")
+                .Replace("_", "\\_");
+            cmd.Parameters.AddWithValue("$filePrefix", normalized + "%");
+        }
+
+        cmd.CommandText = $"""
+            SELECT t.text_hash, t.original, o.rel_file, o.func_name, o.branch_path, o.csv_field, o.command_kind, o.block_label
+            FROM texts t
+            JOIN occurrences o ON o.text_hash = t.text_hash
+            WHERE {string.Join(" AND ", where)}
+            GROUP BY t.text_hash
+            ORDER BY CASE WHEN o.command_kind = 'CSV' THEN 0 ELSE 1 END, o.rel_file, o.func_name, o.line_no;
+            """;
+
+        var items = new List<AgentWorkItem>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var branch = JsonSerializer.Deserialize<string[]>(reader.GetString(4)) ?? [];
+            string? csvField = reader.IsDBNull(5) ? null : reader.GetString(5);
+            string? blockLabel = reader.IsDBNull(7) ? null : reader.GetString(7);
+            items.Add(new AgentWorkItem(
+                Hash: reader.GetString(0),
+                Original: reader.GetString(1),
+                BranchPath: branch,
+                CsvField: csvField,
+                CommandKind: reader.GetString(6),
+                RelFile: reader.GetString(2),
+                FuncName: reader.GetString(3),
+                BlockLabel: blockLabel));
+        }
+        return items;
+    }
+
+    public IReadOnlyList<GlossaryHint> GetGlossaryHintsForItems(IReadOnlyList<AgentWorkItem> items, int maxHints = 40)
+        => MatchGlossaryHints(items, maxHints);
+
     private sealed class RelFileLineComparer : IEqualityComparer<(string RelFile, int LineNo)>
     {
         public static readonly RelFileLineComparer Instance = new();
