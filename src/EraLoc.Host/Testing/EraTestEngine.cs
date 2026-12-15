@@ -88,7 +88,8 @@ public static class EraTestEngine
         int maxFunctions = 0,
         int autoExploreSteps = 2,
         bool includePreview = false,
-        int maxWidthChars = 0)
+        int maxWidthChars = 0,
+        Action<string>? progress = null)
     {
         if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir))
             throw new DirectoryNotFoundException($"Game directory not found: {gameDir}");
@@ -116,6 +117,7 @@ public static class EraTestEngine
         bool hasDb = !string.IsNullOrWhiteSpace(dbPath) && File.Exists(dbPath);
 
         // 1. Lint stage (commit-ir already enforces format/placeholder gates; focus here on layout & PRINTC width)
+        progress?.Invoke("[test] Stage: lint...");
         var lintSw = Stopwatch.StartNew();
         if (hasDb)
         {
@@ -158,6 +160,7 @@ public static class EraTestEngine
         }
 
         // 2. Static engine verification stage (incremental for Fast/Standard, full for Full)
+        progress?.Invoke("[test] Stage: static...");
         var staticSw = Stopwatch.StartNew();
         if (profile == EraTestProfile.Full || !string.IsNullOrWhiteSpace(baselineDir))
         {
@@ -239,6 +242,7 @@ public static class EraTestEngine
         }
 
         // 3. Headless Runtime stage (single init + snapshot reuse)
+        progress?.Invoke("[test] Stage: runtime...");
         var rtSw = Stopwatch.StartNew();
         bool checkBaselineUnimplemented = false;
         string? unimplementedSample = null;
@@ -517,6 +521,7 @@ public static class EraTestEngine
         // 4. Unextracted Japanese scan (Full only)
         if (profile == EraTestProfile.Full && hasDb)
         {
+            progress?.Invoke("[test] Stage: unextracted scan...");
             var scanSw = Stopwatch.StartNew();
             var scan = HostWorkflows.ScanUnextracted(gameDir, dbPath!, limit: 30);
             scanSw.Stop();
