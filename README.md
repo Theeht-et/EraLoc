@@ -19,5 +19,6 @@
 
 ## 快速开始
 
+- **无租约文件包工作流（`export-pending` / `import` / `lint` & `eraloc_export_pending` / `eraloc_import` / `eraloc_lint`）**：支持导出 `schemaVersion: 2`（按函数分组、裁剪默认/空字段）待翻包与 `_manifest.json` 索引，供多子代理无租约并行编辑后批量 lint 入库。
 - **AI Agent（Cursor / Claude Code / Codex / Gemini CLI 等）**：仓库根目录已内置 `.mcp.json` 与 `AGENTS.md`，打开仓库即可通过 `eraloc` MCP 服务按“查看进度与术语（`eraloc_progress_by_file` / `eraloc_next_ir`）→ 并发提交与自愈（`eraloc_commit_ir` / `eraloc_inspect_context`）→ 源码回写与分级测试（`eraloc_apply` / `eraloc_test`）”流程使用。
 - **无人值守批量翻译**：使用 `eraloc translate --db eraloc.db --tier L1_CoreSkeleton --api-base ... --api-key ... --model ... --concurrency 4`（支持 `--dry-run` 与 `--no-csv-first`）。
