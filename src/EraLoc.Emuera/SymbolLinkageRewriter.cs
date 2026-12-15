@@ -244,33 +244,19 @@ internal static partial class SymbolLinkageRewriter
             return NameVarToTable.TryGetValue(name, out string? tbl) ? tbl : null;
         }
 
-        void InspectExpr(AExpression? expr, string rel, int lineNo, LineRewritePlan plan)
+        void InspectExprNode(AExpression expr, string rel, int lineNo, LineRewritePlan plan)
         {
-            if (expr == null)
-                return;
-
             switch (expr)
             {
                 case VariableTerm vt:
                 {
                     var varArgs = AstBridge.InspectVariableArgs(vt);
-                    foreach (var a in varArgs)
-                        InspectExpr(a, rel, lineNo, plan);
-
                     string? varName = vt.Identifier?.Name;
                     if (!string.IsNullOrEmpty(varName) && allVars.ContainsKey(varName))
                     {
                         if (vt is FixedVariableTerm || varArgs.Any(a => a is SingleLongTerm || a is VariableStrArgTerm || a is SingleStrTerm))
                             plan.SubscriptVars.Add(varName);
                     }
-                    break;
-                }
-
-                case StrFormTerm sf:
-                {
-                    var (_, terms) = AstBridge.InspectStrForm(sf.StrForm);
-                    foreach (var t in terms)
-                        InspectExpr(t, rel, lineNo, plan);
                     break;
                 }
 
@@ -324,20 +310,6 @@ internal static partial class SymbolLinkageRewriter
                         {
                             warnings.Add($"STRFIND/SUBSTRING with *NAME in ERB/{rel}:{lineNo}: verify keyword consistency with translated CSV.");
                         }
-                    }
-
-                    foreach (var a in args)
-                        InspectExpr(a, rel, lineNo, plan);
-                    break;
-                }
-
-                case SuperUserDefinedMethodTerm udm:
-                {
-                    var uArgs = udm.Argument?.Arguments;
-                    if (uArgs != null)
-                    {
-                        foreach (var a in uArgs)
-                            InspectExpr(a, rel, lineNo, plan);
                     }
                     break;
                 }
@@ -402,34 +374,15 @@ internal static partial class SymbolLinkageRewriter
                                 }
                             }
 
-                            if (instr.Argument is SpSetArgument setArg)
+                            if (instr.Argument is SpSetArgument setArg && setArg.VariableDest != null)
                             {
-                                if (setArg.VariableDest != null)
+                                string? destTbl = TryGetSemanticTable(setArg.VariableDest);
+                                if (destTbl is "CHARANAME" or "CSTR" && setArg.Term is SingleStrTerm setLit)
                                 {
-                                    InspectExpr(setArg.VariableDest, rel, lineNo, plan);
-                                    string? destTbl = TryGetSemanticTable(setArg.VariableDest);
-                                    if (destTbl is "CHARANAME" or "CSTR" && setArg.Term is SingleStrTerm setLit)
-                                    {
-                                        TryAddSync(plan, destTbl, setLit.Str, allowUnquotedAssign: true);
-                                    }
-                                }
-                                InspectExpr(setArg.Term, rel, lineNo, plan);
-                            }
-                            else if (instr.Argument is SpSetArrayArgument setArr)
-                            {
-                                if (setArr.VariableDest != null)
-                                    InspectExpr(setArr.VariableDest, rel, lineNo, plan);
-                                if (setArr.TermList != null)
-                                {
-                                    foreach (var t in setArr.TermList)
-                                        InspectExpr(t, rel, lineNo, plan);
+                                    TryAddSync(plan, destTbl, setLit.Str, allowUnquotedAssign: true);
                                 }
                             }
-                            else
-                            {
-                                foreach (var expr in AstDataflowAnalyzer.EnumerateArgumentExpressions(instr.Argument))
-                                    InspectExpr(expr, rel, lineNo, plan);
-                            }
+                            AstWalker.WalkInstructionExpressions(instr, e => InspectExprNode(e, rel, lineNo, plan));
 
                             // 统一处理：{ ... } 多行续行块（Emuera 将 Position 记在闭合 '}' 行）以及常量折叠的 *NAME / ITEMPRICE
                             string fullPath = ResolveErbFullPath(instr.Position);
@@ -438,18 +391,7 @@ internal static partial class SymbolLinkageRewriter
                                 string[] fileLines = EraTextUtils.ReadGameLines(fullPath);
                                 if (lineNo >= 1 && lineNo <= fileLines.Length)
                                 {
-                                    int startLineNo = lineNo;
-                                    if (EraLineSpanScanner.StripInlineComment(fileLines[lineNo - 1]).Trim() == "}")
-                                    {
-                                        for (int back = lineNo - 1; back >= 1 && lineNo - back <= 64; back--)
-                                        {
-                                            if (EraLineSpanScanner.StripInlineComment(fileLines[back - 1]).Trim() == "{")
-                                            {
-                                                startLineNo = back;
-                                                break;
-                                            }
-                                        }
-                                    }
+                                    var (startLineNo, _) = AstWalker.ResolveBraceContinuationRange(fileLines, lineNo);
 
                                     for (int ln = startLineNo; ln <= lineNo; ln++)
                                     {
