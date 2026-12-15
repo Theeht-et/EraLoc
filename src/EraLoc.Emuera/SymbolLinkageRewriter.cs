@@ -19,7 +19,7 @@ internal sealed record SymbolLinkageStats(
 /// </summary>
 internal static class SymbolLinkageRewriter
 {
-    public static SymbolLinkageStats Apply(string srcGameDir, string outDir, List<string> warnings)
+    public static SymbolLinkageStats Apply(string srcGameDir, string outDir, List<string> warnings, Action<string>? progress = null)
     {
         string srcCsv = EraTextUtils.ResolveSubDir(srcGameDir, "CSV");
         string outCsv = EraTextUtils.ResolveSubDir(outDir, "CSV");
@@ -42,11 +42,12 @@ internal static class SymbolLinkageRewriter
 
         if (Directory.Exists(outErb) && (registry.AllVars.Count > 0 || registry.TableToOrigToTrans.Count > 0))
         {
+            progress?.Invoke("[apply] 3/3 Collecting AST symbol linkage plans...");
             var (astInspected, linePlans) = SymbolLinkagePlanner.CollectAstLinePlans(
                 srcGameDir, srcErb, registry.AllVars, registry.TableToOrigToTrans, warnings);
 
             (loweredSubscripts, loweredGetnum, syncedComparisons) = RewriteErbAndErhFiles(
-                outErb, registry.AllVars, registry.ErdToIndex.Keys, astInspected, linePlans, utf8Bom, patchedSet);
+                outErb, registry.AllVars, registry.ErdToIndex.Keys, astInspected, linePlans, utf8Bom, patchedSet, progress);
         }
 
         return new SymbolLinkageStats(
@@ -64,7 +65,8 @@ internal static class SymbolLinkageRewriter
         bool astInspected,
         Dictionary<(string RelFile, int LineNo), LineRewritePlan> linePlans,
         Encoding utf8Bom,
-        HashSet<string> patchedSet)
+        HashSet<string> patchedSet,
+        Action<string>? progress = null)
     {
         int totalSubscripts = 0;
         int totalGetnums = 0;
@@ -81,7 +83,15 @@ internal static class SymbolLinkageRewriter
             ? new Regex($@"(?<![A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff])({varAlternation})\s*:(\s*(?:(?:[A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff]*\((?:[^()\r\n]+|(?<o>\()|(?<-o>\)))+(?(o)(?!))\)|[^:\s(),+\-*/=<>!&|""'@%{{}}]+?)\s*:\s*)?)([^\s:(),+\-*/=<>!&|""'\[\]{{}}%\\]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)
             : null;
 
-        foreach (string file in EnumerateErbAndErh(outErb))
+        var files = EnumerateErbAndErh(outErb).ToList();
+        int totalFiles = files.Count;
+        int processedFiles = 0;
+        var patchedLock = new object();
+        var progressLock = new object();
+
+        progress?.Invoke($"[apply] 3/3 Rewriting symbol linkage across {totalFiles} ERB/ERH files...");
+
+        Parallel.ForEach(files, file =>
         {
             bool isErh = file.EndsWith(".erh", StringComparison.OrdinalIgnoreCase);
             string rel = Path.GetRelativePath(outErb, file).Replace('\\', '/').ToLowerInvariant();
@@ -89,6 +99,9 @@ internal static class SymbolLinkageRewriter
             string lineEnding = rawText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
             string[] lines = rawText.Replace("\r\n", "\n").Split('\n');
             bool modified = false;
+            int fileSubscripts = 0;
+            int fileGetnums = 0;
+            int fileComparisons = 0;
 
             for (int i = 0; i < lines.Length; i++)
             {
@@ -101,8 +114,8 @@ internal static class SymbolLinkageRewriter
                 linePlans.TryGetValue((rel, lineNo), out var plan);
                 string updated = origLine;
 
-                // 1) 折叠字面量 GETNUM(VAR, "lit") -> 数字编号（仅对带引号的静态字面量，动态 GETNUM 已由 AST 精准告警）
-                if (getnumLitRegex is not null)
+                // 1) 折叠字面量 GETNUM(VAR, "lit") -> 数字编号（前置字符串门卫跳过 98%+ 无关行）
+                if (getnumLitRegex is not null && updated.Contains("GETNUM", StringComparison.OrdinalIgnoreCase))
                 {
                     updated = RewriteCodeSegments(updated, codeSeg =>
                     {
@@ -112,7 +125,7 @@ internal static class SymbolLinkageRewriter
                             string key = m.Groups[2].Value;
                             if (allVars.TryGetValue(vn, out var dict) && dict.TryGetValue(key, out int idx))
                             {
-                                totalGetnums++;
+                                fileGetnums++;
                                 return idx.ToString();
                             }
                             return m.Value;
@@ -120,21 +133,12 @@ internal static class SymbolLinkageRewriter
                     }, includeInterpolations: true, transformQuotedExpressionsToo: true);
                 }
 
-                // 2) 将 VAR:key / VAR:target:key 转为数字编号：
-                //    若 AST 已覆盖，仅对 AST 确认存在常量下标的变量名执行替换；.erh 或未覆盖时回退到全量字典
+                // 2) 将 VAR:key / VAR:target:key 转为数字编号（前置 ':' 门卫 + 零逐行 HashSet 分配）
                 bool canLowerSubscripts = colonRegex is not null &&
+                    updated.Contains(':') &&
                     (!astInspected || isErh || (plan is { SubscriptVars.Count: > 0 }) || erdVarSet.Count > 0);
                 if (canLowerSubscripts)
                 {
-                    HashSet<string>? allowedVars = null;
-                    if (astInspected && !isErh)
-                    {
-                        allowedVars = plan is { SubscriptVars.Count: > 0 }
-                            ? new HashSet<string>(plan.SubscriptVars, StringComparer.OrdinalIgnoreCase)
-                            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        foreach (string ev in erdVarSet)
-                            allowedVars.Add(ev);
-                    }
                     string ReplaceColons(string seg)
                     {
                         return colonRegex!.Replace(seg, m =>
@@ -144,12 +148,16 @@ internal static class SymbolLinkageRewriter
                             string key = m.Groups[3].Value;
                             string newMid = string.IsNullOrEmpty(mid) ? mid : ReplaceColons(mid);
 
-                            if ((allowedVars == null || allowedVars.Contains(vn)) &&
+                            bool varAllowed = !astInspected || isErh ||
+                                (plan?.SubscriptVars.Contains(vn) ?? false) ||
+                                erdVarSet.Contains(vn);
+
+                            if (varAllowed &&
                                 !int.TryParse(key, out _) &&
                                 allVars.TryGetValue(vn, out var dict) &&
                                 dict.TryGetValue(key, out int idx))
                             {
-                                totalSubscripts++;
+                                fileSubscripts++;
                                 return $"{vn}:{newMid}{idx}";
                             }
                             return newMid == mid ? m.Value : $"{vn}:{newMid}{key}";
@@ -162,7 +170,7 @@ internal static class SymbolLinkageRewriter
                 // 3) 仅按 AST 授权的 (TableKey, Original -> Translation) 同步逻辑比对与赋值字面量
                 if (plan is { SyncReplacements.Count: > 0 })
                 {
-                    updated = ApplyAstScopedSyncs(updated, plan.SyncReplacements, ref totalComparisons);
+                    updated = ApplyAstScopedSyncs(updated, plan.SyncReplacements, ref fileComparisons);
                 }
 
                 if (!string.Equals(updated, origLine, StringComparison.Ordinal))
@@ -175,9 +183,25 @@ internal static class SymbolLinkageRewriter
             if (modified)
             {
                 File.WriteAllText(file, string.Join(lineEnding, lines), utf8Bom);
-                patchedSet.Add(file);
+                lock (patchedLock)
+                {
+                    patchedSet.Add(file);
+                }
             }
-        }
+
+            if (fileSubscripts != 0) Interlocked.Add(ref totalSubscripts, fileSubscripts);
+            if (fileGetnums != 0) Interlocked.Add(ref totalGetnums, fileGetnums);
+            if (fileComparisons != 0) Interlocked.Add(ref totalComparisons, fileComparisons);
+
+            int done = Interlocked.Increment(ref processedFiles);
+            if (progress != null && (done % 250 == 0 || done == totalFiles))
+            {
+                lock (progressLock)
+                {
+                    progress($"[apply] 3/3 Symbol linkage: {done}/{totalFiles} files...");
+                }
+            }
+        });
 
         return (totalSubscripts, totalGetnums, totalComparisons);
     }
