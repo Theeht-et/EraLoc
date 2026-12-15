@@ -276,16 +276,7 @@ public sealed partial class McpServer
         string outDir = args["outDir"]?.GetValue<string>()
             ?? throw new ArgumentException("Missing required argument: outDir");
         string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
-        string? csvModeArg = args["csvMode"]?.GetValue<string>();
-        CsvWriteBackMode csvMode = string.IsNullOrWhiteSpace(csvModeArg)
-            ? CsvWriteBackMode.NumericLowered
-            : csvModeArg.Trim().ToLowerInvariant() switch
-            {
-                "numeric" or "numericlowered" or "numeric-lowered" => CsvWriteBackMode.NumericLowered,
-                "als" or "alias" or "aliassidecar" or "alias-sidecar" => CsvWriteBackMode.AliasSidecar,
-                _ => throw new ArgumentException($"Invalid csvMode '{csvModeArg}'. Use 'numeric' or 'alias'.")
-            };
-        return ApplyWorkflow.Execute(gameDir, outDir, dbPath, csvMode);
+        return ApplyWorkflow.Execute(gameDir, outDir, dbPath);
     }
 
     private object CallGlossaryList(JsonObject args)

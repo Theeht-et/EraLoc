@@ -18,7 +18,7 @@
 - **对齐空格补偿**：
   - `eraloc_apply` 会自动运行 3-Pass `AlignmentPaddingCompensator` 补偿前导空格、内部列对齐空格与行内打印尾随空格；翻译时无需手动塞入大量全角/半角空格凑对齐，但应保留原文中的明显分隔符（如 `:`、`/`、`|`）。
 
-## 3. CSV 与 `.als` 边界
+## 3. CSV 与静态符号联动边界
 
-- 涉及 `ABL.csv`、`TALENT.csv`、`ITEM.csv`、`CFLAG.csv` 等系统 CSV 时，ERB 脚本常通过日文原名作为 Key 进行索引（如 `GETNUM(TALENT, "恋慕")`）。
-- 除非确认使用对应的安全改写或别名侧车（`.als`）机制，否则不要在未同步更新 ERB 引用的情况下擅自修改底层 CSV 逻辑 Key。
+- 涉及 `ABL.csv`、`TALENT.csv`、`ITEM.csv`、`CFLAG.csv` 等系统 CSV 时，ERB 脚本常通过日文原名作为 Key 进行索引（如 `GETNUM(TALENT, "恋慕")`、`TALENT:処女`）。
+- 写回阶段统一通过 `SymbolLinkageRewriter` 将系统 CSV 与 ERB 下标下沉为数字索引并同步逻辑比对；被 `TRYCALLFORM`/`CALLFORM` 拼接函数名锁定的 `CSTR` 槽位会在扫描阶段自动跳过，避免破坏动态跳转。

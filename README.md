@@ -7,7 +7,7 @@
 
 - **AST 语义提取与分层去重（`EraLoc.Emuera` + `EraLoc.Store`）**
   - 基于 `Emuera.Core` 真实语法树与调用图分析可达性，自动按 `L0–L3` 分层并过滤纯噪点。
-  - 原生兼容 UTF-8 / Shift-JIS / UTF-16 LE & BE；核心系统 CSV 默认采用 `AliasSidecar`（写出译文 CSV 并自动生成 `.als` 日文别名文件兼容 `emuera.em`）。
+  - 原生兼容 UTF-8 / Shift-JIS / UTF-16 LE & BE；核心系统 CSV 采用零 `.als` 数字下沉与静态联动替换（`SymbolLinkageRewriter`），将 ERB/Chara 符号下标与 `GETNUM` 下沉为数字索引并同步 `*NAME`/`CSTR` 逻辑比对，兼容各类传统 Emuera 启动器。
   - 单一 SQLite WAL 数据库存储，入库去重、写回自动传播到所有相同出现位置。
 - **专为 AI Agent 设计的 Pruned-IR 并发协议（`EraLoc.Host`）**
   - 采用极简 **Pruned-IR** 格式（2 位字母数字短编号、`[GLOSSARY]` 术语提示、`[CONCAT_GROUP]`、`IF/CASE` 分支上下文），大幅减少 Token 消耗。

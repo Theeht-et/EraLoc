@@ -2,6 +2,7 @@ using EraLoc.Core.Validation;
 using EraLoc.Core.Models;
 using EraLoc.Emuera;
 using EraLoc.Store;
+using MinorShift.Emuera.Headless;
 
 namespace EraLoc.Host.Translation;
 
@@ -17,8 +18,7 @@ public static class ApplyWorkflow
     public static ApplyWorkflowResult Execute(
         string gameDir,
         string outDir,
-        string dbPath,
-        CsvWriteBackMode csvMode = CsvWriteBackMode.NumericLowered)
+        string dbPath)
     {
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string fullGame = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -38,7 +38,7 @@ public static class ApplyWorkflow
             gameDir,
             outDir,
             occurrences,
-            new WriteBackOptions(CompensateAlignmentPadding: true, CsvMode: csvMode));
+            new WriteBackOptions(CompensateAlignmentPadding: true));
 
         if (report.AppliedOccurrences > 0 && EmueraConfigReader.IsJapaneseDefaultFont(emueraConfig.FontName))
         {

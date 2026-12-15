@@ -57,24 +57,22 @@ public sealed class AgentNativeDiagnosticsTests
 
             var defaultOpts = new WriteBackOptions();
             Assert.True(defaultOpts.CompensateAlignmentPadding);
-            Assert.Equal(CsvWriteBackMode.NumericLowered, defaultOpts.CsvMode);
 
             var wbReport = new SourceWriteBack().ApplyToDirectory(
                 root,
                 outDir,
                 store.GetWriteBackOccurrences(),
-                new WriteBackOptions(CsvMode: CsvWriteBackMode.AliasSidecar));
+                defaultOpts);
 
             Assert.Equal(0, wbReport.SkippedOccurrences);
-            Assert.True(wbReport.GeneratedAliasFiles >= 1);
-            Assert.True(wbReport.GeneratedAliasEntries >= 1);
+            Assert.Empty(Directory.EnumerateFiles(Path.Combine(outDir, "CSV"), "*.als", SearchOption.AllDirectories));
 
-            // CSTR.csv is translated while CSTR.als preserves the Japanese key so CSTR:0:現在位置 still resolves cleanly
+            // CSTR.csv is translated and ERB CSTR:0:現在位置 is lowered to CSTR:0:50
             Assert.Contains("50,当前位置", File.ReadAllText(Path.Combine(outDir, "CSV", "CSTR.csv")));
-            Assert.Contains("50,現在位置", File.ReadAllText(Path.Combine(outDir, "CSV", "CSTR.als")));
             // No silent trailing-space compensation added to "强化"
             string mainErb = File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB"));
             Assert.Contains("PRINTL 强化    ", mainErb);
+            Assert.Contains("%CSTR:0:50%", mainErb);
 
             var verifyReport = new EmueraVerifier().Verify(outDir);
             Assert.True(verifyReport.Success);

@@ -98,8 +98,6 @@ public sealed class NumericLoweredLinkageTests
 
         var result = ApplyWorkflow.Execute(root, outDir, scope.DbPath);
         Assert.True(result.Ok);
-        Assert.Equal(0, result.Report.GeneratedAliasFiles);
-        Assert.Equal(0, result.Report.GeneratedAliasEntries);
         Assert.Empty(Directory.EnumerateFiles(Path.Combine(outDir, "CSV"), "*.als", SearchOption.AllDirectories));
 
         Assert.True(result.Report.LoweredCharaRows >= 3);

@@ -90,8 +90,7 @@ public static class Program
                 "apply" => RunApply(
                     GetArg("--game"),
                     GetArg("--db") ?? "eraloc.db",
-                    GetArg("--out"),
-                    GetArg("--csv-mode")),
+                    GetArg("--out")),
                 "query" => RunQuery(
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--file"),
@@ -319,30 +318,15 @@ public static class Program
         return 0;
     }
 
-    private static CsvWriteBackMode ParseCsvMode(string? csvModeArg)
-    {
-        if (string.IsNullOrWhiteSpace(csvModeArg))
-            return CsvWriteBackMode.NumericLowered;
-
-        return csvModeArg.Trim().ToLowerInvariant() switch
-        {
-            "numeric" or "numericlowered" or "numeric-lowered" => CsvWriteBackMode.NumericLowered,
-            "als" or "alias" or "aliassidecar" or "alias-sidecar" => CsvWriteBackMode.AliasSidecar,
-            _ => throw new ArgumentException($"Invalid --csv-mode '{csvModeArg}'. Use 'numeric' or 'alias'.")
-        };
-    }
-
     private static int RunApply(
         string? gameDir,
         string dbPath,
-        string? outDir,
-        string? csvModeArg)
+        string? outDir)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         if (string.IsNullOrWhiteSpace(outDir)) return Fail("Missing --out <dir>");
 
-        var csvMode = ParseCsvMode(csvModeArg);
-        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath, csvMode);
+        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath);
         Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
         return result.Ok ? 0 : 2;
     }
@@ -600,7 +584,7 @@ public static class Program
                         [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
-              apply     --game <dir> --db <path> --out <dir>  Write translations back (core CSVs use .als sidecars)
+              apply     --game <dir> --db <path> --out <dir>  Write translations back with zero-.als numeric linkage
               test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]
                         [--max-funcs N] [--auto-explore N] [--preview] [--max-width N]  Unified tiered test engine
               glossary-seed --db <path> [--csv-only]          Seed matching terms from built-in ERA dictionary

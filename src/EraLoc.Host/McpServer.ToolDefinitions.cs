@@ -111,7 +111,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_apply",
-            description = "Write translated entries back to a new output directory using exact UTF-8 spans. Defaults to zero-.als NumericLowered linkage (lowering CSV/ERB subscripts and GETNUM to numeric indices while syncing *NAME/CSTR logic comparisons); pass csvMode='alias' for legacy .als sidecars.",
+            description = "Write translated entries back to a new output directory using exact UTF-8 spans with zero-.als numeric-lowered linkage (lowering CSV/ERB subscripts and GETNUM to numeric indices while syncing *NAME/CSTR logic comparisons).",
             inputSchema = new
             {
                 type = "object",
@@ -119,8 +119,7 @@ public sealed partial class McpServer
                 {
                     gameDir = new { type = "string", description = "Original source game directory." },
                     outDir = new { type = "string", description = "Target output directory (must differ from gameDir)." },
-                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
-                    csvMode = new { type = "string", description = "Optional CSV writeback mode: 'numeric' (default, zero-.als) or 'alias' (.als sidecars)." }
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." }
                 },
                 required = new[] { "gameDir", "outDir" }
             }
