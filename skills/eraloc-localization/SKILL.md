@@ -39,7 +39,7 @@ description: 当使用 EraLoc MCP 工具对 Emuera（Era 系列）日文游戏�
   2. 可使用文件前缀过滤分模块推进，完成后再对关键剧情或报错条目人工复核。
 
 ### 阶段四：写回与三阶段验证（强制门禁）
-1. 调用 `eraloc_apply` 将已提交的译文写回游戏目录（非 `.csv` 文件会自动应用 3-Pass 对齐补偿，`.csv` 按当前配置处理）。
+1. 调用 `eraloc_apply` 将已提交的译文写回游戏目录（非 `.csv` 文件会自动应用 3-Pass 对齐补偿，核心系统 CSV 与 ERB 下标通过零 `.als` 数字下沉联动）。
 2. **必须运行 `eraloc_test`**（若具备原版基线，务必传入 `baselineDir`）：
    - **Stage 1（Lint）**：检查 `PRINTC_OVERFLOW`（列宽溢出）、`BUTTON_EXPANSION`、`PROSE_ANOMALY`。
    - **Stage 2（结构校验）**：检查标签、占位符与语法结构完整性。

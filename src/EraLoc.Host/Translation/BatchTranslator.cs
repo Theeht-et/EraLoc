@@ -491,11 +491,11 @@ public sealed class BatchTranslator
             - `[GLOSSARY] term=translation | ...`: established terminology; follow it consistently.
             - `[FUNC] @name (file)` and `IF ...` / `CASE ...`: execution and branch context.
             - `[CONCAT_GROUP] ... [/CONCAT_GROUP]`: inline fragments printed sequentially on the same line; keep them fluent together.
-            - `[2A]` / `[B9]` (2-char alphanumeric IDs, optionally followed by `[BTN]`, `[HTML]`, `[ALIGN_C]`, `[WIDTH:N]`): entries you MUST translate.
-            - `[=] ... -> (同[2A])`: already deduplicated reference; DO NOT output an entry for `[=]`.
+            - `[7A3.2A]` / `[7A3.B9]` (batch-scoped short IDs, optionally followed by `[BTN]`, `[HTML]`, `[ALIGN_C]`, `[WIDTH:N]`): entries you MUST translate.
+            - `[=] ... -> (同[7A3.2A])`: already deduplicated reference; DO NOT output an entry for `[=]`.
 
             Strict rules:
-            1. Output ONLY a valid JSON object mapping each 2-char ID to its Simplified Chinese translation, e.g. {"2A":"...","B9":"..."}.
+            1. Output ONLY a valid JSON object mapping each batch-scoped ID to its Simplified Chinese translation, e.g. {"7A3.2A":"...","7A3.B9":"..."}.
             2. Preserve EVERY Emuera placeholder and formatting expression verbatim and in the exact same count/order:
                - `%...%` (e.g. %CALLNAME:MASTER%, %NAME:TARGET%, %"",10,LEFT%)
                - `{...}` (e.g. {LOCAL}, {ARG:0})
@@ -547,7 +547,7 @@ public sealed class BatchTranslator
 
         var payload = new
         {
-            instruction = "Fix the rejected translations below so that every placeholder signature and format rule matches `original` exactly. Output ONLY a JSON object mapping each 2-char ID to its fixed translation.",
+            instruction = "Fix the rejected translations below so that every placeholder signature and format rule matches `original` exactly. Output ONLY a JSON object mapping each batch-scoped ID to its fixed translation.",
             rejectedItems = rejected
         };
 
