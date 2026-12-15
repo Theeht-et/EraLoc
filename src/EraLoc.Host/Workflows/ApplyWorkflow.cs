@@ -17,7 +17,8 @@ public static class ApplyWorkflow
     public static ApplyWorkflowResult Execute(
         string gameDir,
         string outDir,
-        string dbPath)
+        string dbPath,
+        Action<string>? progress = null)
     {
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string fullGame = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -37,7 +38,8 @@ public static class ApplyWorkflow
             gameDir,
             outDir,
             occurrences,
-            new WriteBackOptions(CompensateAlignmentPadding: true));
+            new WriteBackOptions(CompensateAlignmentPadding: true),
+            progress);
 
         if (report.AppliedOccurrences > 0 && EmueraConfigReader.IsJapaneseDefaultFont(emueraConfig.FontName))
         {
@@ -47,6 +49,7 @@ public static class ApplyWorkflow
             report = report with { Warnings = updatedWarnings };
         }
 
+        progress?.Invoke("[apply] Running post-apply translation lint...");
         int maxPrintCWidth = emueraConfig.PrintCLength ?? TranslationLinter.DefaultMaxPrintCWidth;
         var lintReport = store.LintTranslations(
             maxPrintCWidth: maxPrintCWidth,

@@ -91,7 +91,43 @@ public static partial class EraTextUtils
         if (string.IsNullOrWhiteSpace(text)) return true;
         string trimmed = text.Trim();
         if (!JapaneseCharRegex().IsMatch(trimmed)) return true;
-        return AsciiArtOnlyRegex().IsMatch(trimmed);
+        if (AsciiArtOnlyRegex().IsMatch(trimmed)) return true;
+        if (trimmed.Contains('%') || trimmed.Contains('{') || trimmed.Contains(@"\@"))
+        {
+            var parsed = EraFormParser.Parse(trimmed);
+            if (!HasTranslatableJapaneseSegments(parsed.Segments))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasTranslatableJapaneseSegments(IReadOnlyList<FormSegment> segments)
+    {
+        foreach (var seg in segments)
+        {
+            switch (seg.Kind)
+            {
+                case FormSegmentKind.Text:
+                    if (JapaneseCharRegex().IsMatch(seg.RawText) && !AsciiArtOnlyRegex().IsMatch(seg.RawText.Trim()))
+                        return true;
+                    break;
+                case FormSegmentKind.StringInterpolation:
+                case FormSegmentKind.IntInterpolation:
+                    foreach (Match m in QuotedLiteralInPlaceholderRegex().Matches(seg.RawText))
+                    {
+                        if (JapaneseCharRegex().IsMatch(m.Value))
+                            return true;
+                    }
+                    break;
+                case FormSegmentKind.Conditional:
+                    if (seg.ThenSegments is { Count: > 0 } && HasTranslatableJapaneseSegments(seg.ThenSegments))
+                        return true;
+                    if (seg.ElseSegments is { Count: > 0 } && HasTranslatableJapaneseSegments(seg.ElseSegments))
+                        return true;
+                    break;
+            }
+        }
+        return false;
     }
 
     public static string ComputeTextHash(string original)
