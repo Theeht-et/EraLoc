@@ -1415,10 +1415,17 @@ public sealed class AstAndStoreTests
 
             string csvPackPath = Path.Combine(pendingDir, "CSV", "Abl.csv.json");
             string erbPackPath = Path.Combine(pendingDir, "ERB", "SYSTEM", "MAIN.ERB.json");
+            string manifestPath = Path.Combine(pendingDir, "_manifest.json");
             Assert.True(File.Exists(csvPackPath));
             Assert.True(File.Exists(erbPackPath));
+            Assert.True(File.Exists(manifestPath));
 
-            // 2. Fill CSV pack + 1 of 2 ERB items (leave the other empty)
+            var manifest1 = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+            Assert.Equal("eraloc-pending-manifest", manifest1["format"]!.GetValue<string>());
+            Assert.Equal(2, manifest1["fileCount"]!.GetValue<int>());
+            Assert.Equal(3, manifest1["totalItems"]!.GetValue<int>());
+
+            // 2. Fill CSV pack + 1 of 2 ERB items (leave the other empty); import must skip _manifest.json
             var csvJson = JsonNode.Parse(File.ReadAllText(csvPackPath))!;
             csvJson["items"]![0]!["translation"] = "体力值";
             File.WriteAllText(csvPackPath, csvJson.ToJsonString());
@@ -1431,17 +1438,37 @@ public sealed class AstAndStoreTests
             int impExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
             Assert.Equal(0, impExit);
 
+            // 2b. Re-export with --clean: completed CSV pack should be removed, ERB pack should shrink to 1 item
+            int cleanExpExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--tier", "L1_CoreSkeleton", "--clean"]);
+            Assert.Equal(0, cleanExpExit);
+            Assert.False(File.Exists(csvPackPath));
+            Assert.True(File.Exists(erbPackPath));
+            var manifest2 = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+            Assert.Equal(1, manifest2["fileCount"]!.GetValue<int>());
+            Assert.Equal(1, manifest2["totalItems"]!.GetValue<int>());
+            erbJson = JsonNode.Parse(File.ReadAllText(erbPackPath))!;
+            Assert.Single(erbJson["items"]!.AsArray());
+
             // 3. Corrupt placeholder in remaining item and verify strict import rejects it
-            erbJson["items"]![1]!["translation"] = "缺少占位符";
+            erbJson["items"]![0]!["translation"] = "缺少占位符";
             File.WriteAllText(erbPackPath, erbJson.ToJsonString());
             int badImpExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
             Assert.Equal(2, badImpExit);
 
             // 4. Fix placeholder and re-import directory cleanly
-            erbJson["items"]![1]!["translation"] = "%CALLNAME:MASTER%的体力";
+            erbJson["items"]![0]!["translation"] = "%CALLNAME:MASTER%的体力";
             File.WriteAllText(erbPackPath, erbJson.ToJsonString());
             int okImpExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
             Assert.Equal(0, okImpExit);
+
+            // 5. Re-export with --clean when 100% complete: no pack files left, manifest reports 0, import is a no-op
+            int finalExpExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--tier", "L1_CoreSkeleton", "--clean"]);
+            Assert.Equal(0, finalExpExit);
+            Assert.False(File.Exists(erbPackPath));
+            var manifest3 = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+            Assert.Equal(0, manifest3["fileCount"]!.GetValue<int>());
+            Assert.Equal(0, manifest3["totalItems"]!.GetValue<int>());
+            Assert.Equal(0, Program.Main(["import", "--db", dbPath, "--in", pendingDir]));
 
             using var verifyStore = new SqliteStore(dbPath);
             var stats = verifyStore.GetStats();

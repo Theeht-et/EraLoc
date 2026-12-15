@@ -93,7 +93,8 @@ public static class Program
                     GetArg("--tier"),
                     GetArg("--file-prefix"),
                     csvOnly: args.Contains("--csv-only") ? true : args.Contains("--erb-only") ? false : null,
-                    singleFile: args.Contains("--single-file")),
+                    singleFile: args.Contains("--single-file"),
+                    clean: args.Contains("--clean")),
                 "apply" => RunApply(
                     GetArg("--game"),
                     GetArg("--db") ?? "eraloc.db",
@@ -382,7 +383,8 @@ public static class Program
         string? tierArg,
         string? filePrefix,
         bool? csvOnly,
-        bool singleFile)
+        bool singleFile,
+        bool clean = false)
     {
         TranslationTier? tier = string.Equals(tierArg, "all", StringComparison.OrdinalIgnoreCase)
             ? null
@@ -421,14 +423,33 @@ public static class Program
             File.WriteAllText(fullOut, JsonSerializer.Serialize(pack, AgentTranslationDefaults.JsonOpts));
             fileCount = 1;
         }
-        else
+        string? manifestPath = null;
+        if (!singleFile)
         {
             string outRoot = Path.GetFullPath(outPath);
+            if (clean && Directory.Exists(outRoot))
+            {
+                foreach (string staleJson in Directory.EnumerateFiles(outRoot, "*.json", SearchOption.AllDirectories))
+                {
+                    File.Delete(staleJson);
+                }
+                foreach (string subDir in Directory.EnumerateDirectories(outRoot, "*", SearchOption.AllDirectories)
+                             .OrderByDescending(d => d.Length))
+                {
+                    if (!Directory.EnumerateFileSystemEntries(subDir).Any())
+                        Directory.Delete(subDir, recursive: false);
+                }
+            }
+
             Directory.CreateDirectory(outRoot);
-            foreach (var group in items.GroupBy(i => i.RelFile, StringComparer.OrdinalIgnoreCase))
+            var manifestFiles = new List<object>();
+            foreach (var group in items.GroupBy(i => i.RelFile, StringComparer.OrdinalIgnoreCase)
+                         .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
             {
                 var groupList = group.ToList();
-                string relOut = group.Key.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar) + ".json";
+                string relKey = group.Key ?? "unknown";
+                string relJson = relKey.Replace('\\', '/').TrimStart('/') + ".json";
+                string relOut = relJson.Replace('/', Path.DirectorySeparatorChar);
                 string targetFile = Path.Combine(outRoot, relOut);
                 string? targetDir = Path.GetDirectoryName(targetFile);
                 if (!string.IsNullOrWhiteSpace(targetDir)) Directory.CreateDirectory(targetDir);
@@ -445,8 +466,26 @@ public static class Program
                     items = groupList.Select(SerializeItem)
                 };
                 File.WriteAllText(targetFile, JsonSerializer.Serialize(pack, AgentTranslationDefaults.JsonOpts));
+                manifestFiles.Add(new
+                {
+                    file = relJson,
+                    relFile = group.Key,
+                    itemCount = groupList.Count
+                });
                 fileCount++;
             }
+
+            manifestPath = Path.Combine(outRoot, "_manifest.json");
+            var manifest = new
+            {
+                schemaVersion = 1,
+                format = "eraloc-pending-manifest",
+                tier = tier?.ToString() ?? "All",
+                fileCount,
+                totalItems = items.Count,
+                files = manifestFiles
+            };
+            File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, AgentTranslationDefaults.JsonOpts));
         }
 
         Console.WriteLine(JsonSerializer.Serialize(new
@@ -456,8 +495,10 @@ public static class Program
             outPath,
             tier = tier?.ToString() ?? "All",
             singleFile,
+            clean,
             fileCount,
-            itemCount = items.Count
+            itemCount = items.Count,
+            manifestPath
         }, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
@@ -475,10 +516,28 @@ public static class Program
         if (!string.IsNullOrWhiteSpace(inPath) && Directory.Exists(inPath))
         {
             var jsonFiles = Directory.EnumerateFiles(inPath, "*.json", SearchOption.AllDirectories)
+                .Where(p => !string.Equals(Path.GetFileName(p), "_manifest.json", StringComparison.OrdinalIgnoreCase))
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
                 .ToList();
             if (jsonFiles.Count == 0)
+            {
+                if (File.Exists(Path.Combine(inPath, "_manifest.json")))
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        ok = true,
+                        dbPath,
+                        filesProcessed = 0,
+                        submittedCount = 0,
+                        skippedEmptyCount = 0,
+                        acceptedCount = 0,
+                        propagatedOccurrences = 0,
+                        rejectedCount = 0
+                    }, AgentTranslationDefaults.JsonOpts));
+                    return 0;
+                }
                 return Fail($"No *.json files found under directory: {inPath}");
+            }
 
             foreach (string f in jsonFiles)
             {
@@ -856,7 +915,7 @@ public static class Program
                         [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
-              export-pending --db <path> --out <dir|file> [--tier L1_...|all] [--file-prefix P] [--csv-only|--erb-only] [--single-file]  Export pending entries for file-based Agent translation
+              export-pending --db <path> --out <dir|file> [--tier L1_...|all] [--file-prefix P] [--csv-only|--erb-only] [--single-file] [--clean]  Export pending entries + _manifest.json for Agent translation
               import    --db <path> --in <file|dir> [--no-strict] [--no-glossary]  Bulk import translated JSON file/dir with lint validation
               lint      --db <path> [--game <dir>] [--limit 200] [--no-format] [--no-glossary]  Validate translations in DB
               apply     --game <dir> --db <path> --out <dir> [--no-progress]  Write translations back with zero-.als numeric linkage
