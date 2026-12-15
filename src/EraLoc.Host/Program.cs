@@ -90,7 +90,19 @@ public static class Program
                 "apply" => RunApply(
                     GetArg("--game"),
                     GetArg("--db") ?? "eraloc.db",
-                    GetArg("--out")),
+                    GetArg("--out"),
+                    progress: !args.Contains("--no-progress")),
+                "lint" => RunLintCli(
+                    GetArg("--db") ?? "eraloc.db",
+                    GetArg("--game"),
+                    int.TryParse(GetArg("--limit"), out int llim) ? llim : 200,
+                    includeFormat: !args.Contains("--no-format"),
+                    includeGlossary: !args.Contains("--no-glossary")),
+                "import" => RunImportCli(
+                    GetArg("--db") ?? "eraloc.db",
+                    GetArg("--in"),
+                    strict: !args.Contains("--no-strict"),
+                    checkGlossary: !args.Contains("--no-glossary")),
                 "query" => RunQuery(
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--file"),
@@ -121,7 +133,8 @@ public static class Program
                     int.TryParse(GetArg("--max-funcs"), out int tmf) ? tmf : 0,
                     int.TryParse(GetArg("--auto-explore"), out int tae) ? tae : 2,
                     args.Contains("--preview"),
-                    int.TryParse(GetArg("--max-width"), out int tmw) ? tmw : 0),
+                    int.TryParse(GetArg("--max-width"), out int tmw) ? tmw : 0,
+                    progress: !args.Contains("--no-progress")),
                 "glossary-seed" => RunGlossarySeed(
                     GetArg("--db") ?? "eraloc.db",
                     !args.Contains("--csv-only")),
@@ -321,14 +334,127 @@ public static class Program
     private static int RunApply(
         string? gameDir,
         string dbPath,
-        string? outDir)
+        string? outDir,
+        bool progress = true)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         if (string.IsNullOrWhiteSpace(outDir)) return Fail("Missing --out <dir>");
 
-        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath);
+        Action<string>? onProgress = progress
+            ? msg => { Console.Error.WriteLine(msg); Console.Error.Flush(); }
+            : null;
+        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath, onProgress);
         Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
         return result.Ok ? 0 : 2;
+    }
+
+    private static int RunLintCli(
+        string dbPath,
+        string? gameDir,
+        int limit,
+        bool includeFormat,
+        bool includeGlossary)
+    {
+        int maxPrintCWidth = !string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir)
+            ? EraLoc.Emuera.EmueraConfigReader.ReadFromDirectory(gameDir).PrintCLength ?? TranslationLinter.DefaultMaxPrintCWidth
+            : TranslationLinter.DefaultMaxPrintCWidth;
+
+        using var store = new SqliteStore(dbPath);
+        var report = store.LintTranslations(
+            maxPrintCWidth: maxPrintCWidth,
+            maxIssues: limit,
+            includeFormatChecks: includeFormat,
+            includeGlossaryChecks: includeGlossary);
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.ErrorCount == 0, dbPath, report }, AgentTranslationDefaults.JsonOpts));
+        return report.ErrorCount == 0 ? 0 : 2;
+    }
+
+    private static int RunImportCli(
+        string dbPath,
+        string? inPath,
+        bool strict,
+        bool checkGlossary)
+    {
+        string rawJson = !string.IsNullOrWhiteSpace(inPath)
+            ? File.ReadAllText(inPath)
+            : Console.In.ReadToEnd();
+        if (string.IsNullOrWhiteSpace(rawJson))
+            return Fail("Missing translations JSON (pass --in <file> or pipe via stdin).");
+
+        var items = ParseImportItems(rawJson);
+        if (items.Count == 0)
+            return Fail("No translation entries found in import JSON.");
+
+        using var store = new SqliteStore(dbPath);
+        var report = store.CommitTranslations(items, strict: strict, checkGlossary: checkGlossary);
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            ok = report.Rejections.Count == 0,
+            dbPath,
+            submittedCount = items.Count,
+            acceptedCount = report.AcceptedCount,
+            propagatedOccurrences = report.PropagatedOccurrences,
+            rejectedCount = report.Rejections.Count,
+            rejections = report.Rejections,
+            warningCount = report.Warnings?.Count ?? 0,
+            warnings = report.Warnings
+        }, AgentTranslationDefaults.JsonOpts));
+        return report.Rejections.Count == 0 ? 0 : 2;
+    }
+
+    private static List<AgentCommitItem> ParseImportItems(string rawJson)
+    {
+        var items = new List<AgentCommitItem>();
+        using var doc = JsonDocument.Parse(rawJson);
+        var root = doc.RootElement;
+
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                AddArrayItems(arr, items);
+            }
+            else
+            {
+                foreach (var prop in root.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                    {
+                        items.Add(new AgentCommitItem(prop.Name, prop.Value.GetString() ?? string.Empty, TextStage.Translated));
+                    }
+                }
+            }
+        }
+        else if (root.ValueKind == JsonValueKind.Array)
+        {
+            AddArrayItems(root, items);
+        }
+
+        return items;
+    }
+
+    private static void AddArrayItems(JsonElement arr, List<AgentCommitItem> items)
+    {
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+                continue;
+            string? hash = null;
+            if (el.TryGetProperty("hash", out var hProp) || el.TryGetProperty("textHash", out hProp) || el.TryGetProperty("text_hash", out hProp))
+                hash = hProp.GetString();
+            if (string.IsNullOrWhiteSpace(hash))
+                continue;
+
+            string tr = string.Empty;
+            if (el.TryGetProperty("translation", out var tProp) || el.TryGetProperty("zh", out tProp))
+                tr = tProp.GetString() ?? string.Empty;
+
+            var stage = TextStage.Translated;
+            if (el.TryGetProperty("stage", out var sProp) && sProp.ValueKind == JsonValueKind.Number && sProp.TryGetInt32(out int stInt))
+                stage = (TextStage)stInt;
+
+            items.Add(new AgentCommitItem(hash, tr, stage));
+        }
     }
 
     private static int RunReleaseBatch(string dbPath, string batchId)
@@ -433,9 +559,13 @@ public static class Program
         int maxFuncs,
         int autoExplore,
         bool preview,
-        int maxWidth)
+        int maxWidth,
+        bool progress = true)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
+        Action<string>? onProgress = progress
+            ? msg => { Console.Error.WriteLine(msg); Console.Error.Flush(); }
+            : null;
         var report = EraTestEngine.Run(
             gameDir: gameDir,
             baselineDir: baselineDir,
@@ -444,7 +574,8 @@ public static class Program
             maxFunctions: maxFuncs,
             autoExploreSteps: autoExplore,
             includePreview: preview,
-            maxWidthChars: maxWidth);
+            maxWidthChars: maxWidth,
+            progress: onProgress);
         Console.WriteLine(JsonSerializer.Serialize(report, AgentTranslationDefaults.JsonOpts));
         return report.Ok ? 0 : 2;
     }
@@ -584,7 +715,9 @@ public static class Program
                         [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
-              apply     --game <dir> --db <path> --out <dir>  Write translations back with zero-.als numeric linkage
+              import    --db <path> --in <tr.json> [--no-strict] [--no-glossary]  Bulk import {hash:trans} JSON with lint validation
+              lint      --db <path> [--game <dir>] [--limit 200] [--no-format] [--no-glossary]  Validate translations in DB
+              apply     --game <dir> --db <path> --out <dir> [--no-progress]  Write translations back with zero-.als numeric linkage
               test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]
                         [--max-funcs N] [--auto-explore N] [--preview] [--max-width N]  Unified tiered test engine
               glossary-seed --db <path> [--csv-only]          Seed matching terms from built-in ERA dictionary
