@@ -34,8 +34,7 @@ internal static class CsvExtractor
 
             string rel = Path.GetRelativePath(gameDirectory, file).Replace('\\', '/');
             TranslationTier csvTier = EraTextUtils.ClassifyTier(rel, isReachable: true);
-            bool isChara = fileStem.StartsWith("CHARA", StringComparison.OrdinalIgnoreCase) ||
-                           rel.Contains("/Chara/", StringComparison.OrdinalIgnoreCase);
+            bool isChara = EraTextUtils.IsCharaCsvPath(rel);
             bool isGameBase = string.Equals(fileStem, "GAMEBASE", StringComparison.OrdinalIgnoreCase);
             bool isReplace = string.Equals(fileStem, "_REPLACE", StringComparison.OrdinalIgnoreCase);
             string charaNo = ExtractCharaNo(fileStem);
@@ -44,9 +43,7 @@ internal static class CsvExtractor
             for (int i = 0; i < lines.Length; i++)
             {
                 string raw = lines[i];
-                int semi = raw.IndexOf(';');
-                string withoutComment = semi >= 0 ? raw[..semi] : raw;
-                string trimmed = withoutComment.Trim();
+                string trimmed = EraLineSpanScanner.StripInlineComment(raw).Trim();
                 if (string.IsNullOrEmpty(trimmed))
                     continue;
 
