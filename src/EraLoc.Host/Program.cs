@@ -584,7 +584,7 @@ public static class Program
                         [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
-              apply     --game <dir> --db <path> --out <dir>  Write translations back (core CSVs use .als sidecars)
+              apply     --game <dir> --db <path> --out <dir>  Write translations back with zero-.als numeric linkage
               test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]
                         [--max-funcs N] [--auto-explore N] [--preview] [--max-width N]  Unified tiered test engine
               glossary-seed --db <path> [--csv-only]          Seed matching terms from built-in ERA dictionary

@@ -7,8 +7,8 @@ namespace EraLoc.Emuera;
 /// <summary>
 /// 源码写回引擎：非破坏性地将原始游戏复制到独立输出目录，并依据 AST 精确行号与字符跨度
 /// 将已译词条写回 .erb/.csv 文件（UTF-8 with BOM）。
-/// 针对核心变量下标 CSV（ABL/TALENT/TRAIN/ITEM 等），统一采用 AliasSidecar（写回译文并生成 .als 保留日文下标键）；
-/// 不支持 .als 的编译期/ERD 配置（_Rename/VariableSize/*.erd）保持原样不写回。
+/// 针对核心变量下标 CSV（ABL/TALENT/TRAIN/ITEM 等），统一采用零 .als 数字下沉 + 静态联动替换（SymbolLinkageRewriter）；
+/// 编译期/ERD 配置（_Rename/VariableSize/*.erd）保持原样不写回。
 /// </summary>
 public sealed class SourceWriteBack
 {
@@ -48,8 +48,6 @@ public sealed class SourceWriteBack
         int applied = 0;
         int skipped = 0;
         int preservedCsv = 0;
-        int generatedAliasFiles = 0;
-        int generatedAliasEntries = 0;
 
         var byFile = occurrences
             .GroupBy(o => NormalizeRelPath(o.RelFile), StringComparer.OrdinalIgnoreCase);
@@ -92,7 +90,6 @@ public sealed class SourceWriteBack
             }
 
             bool isCoreCsv = IsCsvIdentifierFile(fileGroup.Key);
-            var aliasCandidates = isCoreCsv ? new List<(int Index, string Original)>() : null;
 
             string rawText = EraTextUtils.ReadGameText(targetPath);
             string lineEnding = rawText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
@@ -164,10 +161,9 @@ public sealed class SourceWriteBack
                         continue;
                     }
 
-                    int csvRowIndex = -1;
                     if (isCoreCsv)
                     {
-                        if (!TryExtractCsvRowIndex(line, out csvRowIndex) ||
+                        if (!TryExtractCsvRowIndex(line, out _) ||
                             occ.Original.Contains(',') ||
                             occ.Original.Contains('\n') ||
                             occ.Original.Contains('\r'))
@@ -181,11 +177,6 @@ public sealed class SourceWriteBack
                     line = string.Concat(line.AsSpan(0, occ.SpanStart), finalTranslation, line.AsSpan(occ.SpanEnd));
                     applied++;
                     fileModified = true;
-
-                    if (isCoreCsv && !string.Equals(occ.Original, finalTranslation, StringComparison.Ordinal))
-                    {
-                        aliasCandidates!.Add((csvRowIndex, occ.Original));
-                    }
                 }
 
                 lines[idx] = line;
@@ -195,18 +186,11 @@ public sealed class SourceWriteBack
             {
                 File.WriteAllText(targetPath, string.Join(lineEnding, lines), utf8Bom);
                 patchedFiles++;
-
-                if (aliasCandidates is { Count: > 0 })
-                {
-                    int addedAliases = WriteAliasSidecarFile(targetPath, aliasCandidates, lineEnding, utf8Bom, warnings);
-                    if (addedAliases > 0)
-                    {
-                        generatedAliasFiles++;
-                        generatedAliasEntries += addedAliases;
-                    }
-                }
             }
         }
+
+        var linkageStats = SymbolLinkageRewriter.Apply(srcFull, dstFull, warnings);
+        patchedFiles += linkageStats.PatchedFiles;
 
         return new WriteBackReport(
             OutDir: dstFull,
@@ -217,8 +201,10 @@ public sealed class SourceWriteBack
             Warnings: warnings,
             SkippedItems: skippedItems,
             PreservedCsvOccurrences: preservedCsv,
-            GeneratedAliasFiles: generatedAliasFiles,
-            GeneratedAliasEntries: generatedAliasEntries
+            LoweredCharaRows: linkageStats.LoweredCharaRows,
+            LoweredErbSubscripts: linkageStats.LoweredErbSubscripts,
+            LoweredGetnumCalls: linkageStats.LoweredGetnumCalls,
+            SyncedLogicComparisons: linkageStats.SyncedLogicComparisons
         );
     }
 
@@ -232,77 +218,6 @@ public sealed class SourceWriteBack
             return false;
 
         return int.TryParse(withoutComment[..comma].Trim(), out index);
-    }
-
-    private static int WriteAliasSidecarFile(
-        string csvPath,
-        IReadOnlyList<(int Index, string Original)> newEntries,
-        string lineEnding,
-        Encoding utf8Bom,
-        List<string> warnings)
-    {
-        string dir = Path.GetDirectoryName(csvPath)!;
-        string expectedName = Path.GetFileNameWithoutExtension(csvPath) + ".als";
-        string? existingPath = Directory.EnumerateFiles(dir, "*.als", new EnumerationOptions
-        {
-            RecurseSubdirectories = false,
-            MatchCasing = MatchCasing.CaseInsensitive
-        }).FirstOrDefault(p => string.Equals(Path.GetFileName(p), expectedName, StringComparison.OrdinalIgnoreCase));
-
-        string aliasPath = existingPath ?? Path.Combine(dir, expectedName);
-
-        var byIndex = new SortedDictionary<int, string>();
-        var usedAliases = new HashSet<string>(StringComparer.Ordinal);
-
-        if (existingPath is not null)
-        {
-            foreach (string rawLine in EraTextUtils.ReadGameLines(existingPath))
-            {
-                int semi = rawLine.IndexOf(';');
-                string clean = (semi >= 0 ? rawLine[..semi] : rawLine).Trim();
-                if (string.IsNullOrEmpty(clean))
-                    continue;
-
-                string[] tokens = clean.Split(',');
-                if (tokens.Length < 2 || !int.TryParse(tokens[0].Trim(), out int idx))
-                    continue;
-
-                string alias = tokens[1];
-                if (!string.IsNullOrWhiteSpace(alias) && !byIndex.ContainsKey(idx) && usedAliases.Add(alias))
-                {
-                    byIndex[idx] = alias;
-                }
-            }
-        }
-
-        int addedCount = 0;
-        foreach (var (idx, original) in newEntries)
-        {
-            if (string.IsNullOrWhiteSpace(original))
-                continue;
-            if (byIndex.ContainsKey(idx))
-                continue;
-            if (!usedAliases.Add(original))
-            {
-                warnings.Add($"Skipped duplicate .als alias '{original}' at index {idx} in {Path.GetFileName(aliasPath)}");
-                continue;
-            }
-            byIndex[idx] = original;
-            addedCount++;
-        }
-
-        if (addedCount == 0 && existingPath is null)
-            return 0;
-
-        var sb = new StringBuilder();
-        sb.Append("; Generated by EraLoc for CSV alias backward compatibility").Append(lineEnding);
-        foreach (var (idx, alias) in byIndex)
-        {
-            sb.Append(idx).Append(',').Append(alias).Append(lineEnding);
-        }
-
-        File.WriteAllText(aliasPath, sb.ToString(), utf8Bom);
-        return addedCount;
     }
 
     /// <summary>

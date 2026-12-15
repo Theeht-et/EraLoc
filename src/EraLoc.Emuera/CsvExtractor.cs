@@ -20,7 +20,11 @@ internal static class CsvExtractor
         "時間切れ表示"
     };
 
-    public static void ExtractCsvEntries(string gameDirectory, string csvRoot, List<ExtractedItem> outItems)
+    public static void ExtractCsvEntries(
+        string gameDirectory,
+        string csvRoot,
+        List<ExtractedItem> outItems,
+        IReadOnlySet<string>? lockedCstrSlots = null)
     {
         foreach (string file in Directory.EnumerateFiles(csvRoot, "*.csv", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive }))
         {
@@ -56,6 +60,12 @@ internal static class CsvExtractor
                     if (col0 is "番号" or "NO")
                     {
                         charaNo = cols[1].Trim();
+                        continue;
+                    }
+
+                    if (col0 == "CSTR" && cols.Length >= 3 &&
+                        lockedCstrSlots != null && lockedCstrSlots.Contains(cols[1].Trim()))
+                    {
                         continue;
                     }
 

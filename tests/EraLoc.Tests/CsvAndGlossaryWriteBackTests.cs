@@ -8,10 +8,10 @@ using Xunit;
 namespace EraLoc.Tests;
 
 [Collection("EmueraEngine")]
-public sealed class CsvAliasAndGlossaryWriteBackTests
+public sealed class CsvAndGlossaryWriteBackTests
 {
     [Fact]
-    public void AliasSidecar_WritesChineseCoreCsv_AndGeneratesAls_AndPassesEmueraVerifierAndRuntime()
+    public void NumericLowered_WritesChineseCoreCsv_WithoutAls_AndPassesEmueraVerifierAndRuntime()
     {
         string root = Path.Combine(Path.GetTempPath(), $"eraloc_als_test_{Guid.NewGuid():N}");
         string outDir = Path.Combine(Path.GetTempPath(), $"eraloc_als_out_{Guid.NewGuid():N}");
@@ -64,19 +64,16 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
             var applyResult = ApplyWorkflow.Execute(root, outDir, dbPath);
 
             Assert.True(applyResult.Ok);
-            Assert.Equal(2, applyResult.Report.GeneratedAliasFiles);
-            Assert.Equal(3, applyResult.Report.GeneratedAliasEntries);
+            Assert.Empty(Directory.EnumerateFiles(Path.Combine(outDir, "CSV"), "*.als", SearchOption.AllDirectories));
             Assert.Contains(applyResult.Report.Warnings, w => w.Contains("ＭＳ ゴシック", StringComparison.Ordinal));
 
             string talentCsv = File.ReadAllText(Path.Combine(outDir, "CSV", "Talent.csv"));
             Assert.Contains("0,爱慕", talentCsv);
             Assert.Contains("1,胆怯", talentCsv);
 
-            string talentAlsPath = Path.Combine(outDir, "CSV", "Talent.als");
-            Assert.True(File.Exists(talentAlsPath));
-            string talentAls = File.ReadAllText(talentAlsPath);
-            Assert.Contains("0,恋慕", talentAls);
-            Assert.Contains("1,臆病", talentAls);
+            string mainErb = File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB"));
+            Assert.Contains("TALENT:0:0 = 1", mainErb);
+            Assert.Contains("IF TALENT:0:0", mainErb);
 
             using var session = new HeadlessRuntimeSession();
             Assert.True(session.Initialize(outDir));
@@ -123,7 +120,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
             var res = ApplyWorkflow.Execute(root, outDir, dbPath);
             Assert.True(res.Ok);
             Assert.Contains("0,技艺", File.ReadAllText(Path.Combine(outDir, "CSV", "Abl.csv")));
-            Assert.Contains("0,技巧", File.ReadAllText(Path.Combine(outDir, "CSV", "Abl.als")));
+            Assert.Empty(Directory.EnumerateFiles(Path.Combine(outDir, "CSV"), "*.als", SearchOption.AllDirectories));
         }
         finally
         {
@@ -204,7 +201,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
     }
 
     [Fact]
-    public void TrainCsv_IsIncludedInCoreIdentifierAliasSidecarWriteBack()
+    public void TrainCsv_IsIncludedInCoreIdentifierWriteBack()
     {
         using var scope = new TestTempScope("eraloc_train_als_");
         string root = scope.CreateSubDir("game");
@@ -222,8 +219,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
         store.CommitTranslations([new AgentCommitItem(trainItem.TextHash, "爱抚", TextStage.Translated)], strict: true);
 
         var report = ApplyWorkflow.Execute(root, outDir, scope.DbPath);
-        Assert.Equal(1, report.Report.GeneratedAliasFiles);
         Assert.Contains("0,爱抚", File.ReadAllText(Path.Combine(outDir, "CSV", "Train.csv")));
-        Assert.Contains("0,愛撫", File.ReadAllText(Path.Combine(outDir, "CSV", "Train.als")));
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(outDir, "CSV"), "*.als", SearchOption.AllDirectories));
     }
 }
