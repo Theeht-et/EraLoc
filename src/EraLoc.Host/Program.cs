@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using EraLoc.Core.Models;
 using EraLoc.Core.Validation;
@@ -393,17 +394,6 @@ public static class Program
         using var store = new SqliteStore(dbPath);
         var items = store.GetPendingWorkItems(tier, filePrefix, csvOnly);
 
-        static object SerializeItem(AgentWorkItem it) => new
-        {
-            hash = it.Hash,
-            func = it.FuncName,
-            command = it.CommandKind,
-            branch = it.BranchPath,
-            csvField = it.CsvField,
-            original = it.Original,
-            translation = ""
-        };
-
         int fileCount = 0;
         if (singleFile)
         {
@@ -411,16 +401,12 @@ public static class Program
             string? dir = Path.GetDirectoryName(fullOut);
             if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
             var glossary = store.GetGlossaryHintsForItems(items, maxHints: 100);
-            var pack = new
-            {
-                schemaVersion = 1,
-                format = "eraloc-pending-pack",
-                tier = tier?.ToString() ?? "All",
-                itemCount = items.Count,
-                glossary = glossary.Select(g => new { table = g.Table, original = g.Original, translation = g.Translation }),
-                items = items.Select(SerializeItem)
-            };
-            File.WriteAllText(fullOut, JsonSerializer.Serialize(pack, AgentTranslationDefaults.JsonOpts));
+            File.WriteAllText(fullOut, FormatPendingPackV2(
+                relFile: null,
+                tierName: tier?.ToString() ?? "All",
+                items: items,
+                glossary: glossary,
+                includeRelFilePerFunc: true));
             fileCount = 1;
         }
         string? manifestPath = null;
@@ -455,17 +441,12 @@ public static class Program
                 if (!string.IsNullOrWhiteSpace(targetDir)) Directory.CreateDirectory(targetDir);
 
                 var glossary = store.GetGlossaryHintsForItems(groupList, maxHints: 40);
-                var pack = new
-                {
-                    schemaVersion = 1,
-                    format = "eraloc-pending-pack",
-                    relFile = group.Key,
-                    tier = tier?.ToString() ?? "All",
-                    itemCount = groupList.Count,
-                    glossary = glossary.Select(g => new { table = g.Table, original = g.Original, translation = g.Translation }),
-                    items = groupList.Select(SerializeItem)
-                };
-                File.WriteAllText(targetFile, JsonSerializer.Serialize(pack, AgentTranslationDefaults.JsonOpts));
+                File.WriteAllText(targetFile, FormatPendingPackV2(
+                    relFile: group.Key,
+                    tierName: tier?.ToString() ?? "All",
+                    items: groupList,
+                    glossary: glossary,
+                    includeRelFilePerFunc: false));
                 manifestFiles.Add(new
                 {
                     file = relJson,
@@ -593,6 +574,72 @@ public static class Program
         return report.Rejections.Count == 0 ? 0 : 2;
     }
 
+    private static string FormatPendingPackV2(
+        string? relFile,
+        string tierName,
+        IReadOnlyList<AgentWorkItem> items,
+        IReadOnlyList<GlossaryHint> glossary,
+        bool includeRelFilePerFunc)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("{");
+        sb.AppendLine("  \"schemaVersion\": 2,");
+        sb.AppendLine("  \"format\": \"eraloc-pending-pack\",");
+        if (!string.IsNullOrEmpty(relFile))
+            sb.AppendLine($"  \"relFile\": {JsonSerializer.Serialize(relFile, AgentTranslationDefaults.CompactJsonOpts)},");
+        sb.AppendLine($"  \"tier\": {JsonSerializer.Serialize(tierName, AgentTranslationDefaults.CompactJsonOpts)},");
+        sb.AppendLine($"  \"itemCount\": {items.Count},");
+
+        if (glossary.Count > 0)
+        {
+            var gItems = glossary.Select(g => JsonSerializer.Serialize(
+                new { table = g.Table, original = g.Original, translation = g.Translation },
+                AgentTranslationDefaults.CompactJsonOpts));
+            sb.AppendLine($"  \"glossary\": [{string.Join(", ", gItems)}],");
+        }
+
+        sb.AppendLine("  \"functions\": [");
+        var groups = includeRelFilePerFunc
+            ? items.GroupBy(i => (RelFile: i.RelFile ?? string.Empty, Func: i.FuncName ?? string.Empty)).ToList()
+            : items.GroupBy(i => (RelFile: string.Empty, Func: i.FuncName ?? string.Empty)).ToList();
+
+        for (int fi = 0; fi < groups.Count; fi++)
+        {
+            var g = groups[fi];
+            var gList = g.ToList();
+            sb.AppendLine("    {");
+            if (includeRelFilePerFunc && !string.IsNullOrEmpty(g.Key.RelFile))
+                sb.AppendLine($"      \"relFile\": {JsonSerializer.Serialize(g.Key.RelFile, AgentTranslationDefaults.CompactJsonOpts)},");
+            sb.AppendLine($"      \"func\": {JsonSerializer.Serialize(g.Key.Func, AgentTranslationDefaults.CompactJsonOpts)},");
+            sb.AppendLine("      \"items\": [");
+            for (int ii = 0; ii < gList.Count; ii++)
+            {
+                var it = gList[ii];
+                var obj = new Dictionary<string, object?>(6)
+                {
+                    ["hash"] = it.Hash
+                };
+                if (!string.IsNullOrEmpty(it.CommandKind) && !string.Equals(it.CommandKind, "CSV", StringComparison.OrdinalIgnoreCase))
+                    obj["command"] = it.CommandKind;
+                if (it.BranchPath is { Count: > 0 })
+                    obj["branch"] = it.BranchPath;
+                if (!string.IsNullOrEmpty(it.CsvField))
+                    obj["csvField"] = it.CsvField;
+                obj["original"] = it.Original;
+                obj["translation"] = "";
+
+                string comma = ii + 1 < gList.Count ? "," : "";
+                sb.AppendLine($"        {JsonSerializer.Serialize(obj, AgentTranslationDefaults.CompactJsonOpts)}{comma}");
+            }
+            sb.AppendLine("      ]");
+            string fComma = fi + 1 < groups.Count ? "," : "";
+            sb.AppendLine($"    }}{fComma}");
+        }
+        sb.AppendLine("  ]");
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
     private static void ParseImportItems(string rawJson, List<AgentCommitItem> items, ref int skippedEmptyCount)
     {
         using var doc = JsonDocument.Parse(rawJson);
@@ -603,6 +650,18 @@ public static class Program
             if (root.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
                 AddArrayItems(arr, items, ref skippedEmptyCount);
+            }
+            else if (root.TryGetProperty("functions", out var funcsArr) && funcsArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var fnObj in funcsArr.EnumerateArray())
+                {
+                    if (fnObj.ValueKind == JsonValueKind.Object &&
+                        fnObj.TryGetProperty("items", out var fnItems) &&
+                        fnItems.ValueKind == JsonValueKind.Array)
+                    {
+                        AddArrayItems(fnItems, items, ref skippedEmptyCount);
+                    }
+                }
             }
             else
             {
