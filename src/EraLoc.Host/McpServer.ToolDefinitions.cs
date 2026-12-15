@@ -110,6 +110,61 @@ public sealed partial class McpServer
         },
         new
         {
+            name = "eraloc_export_pending",
+            description = "Export pending entries into lease-free schemaVersion 2 JSON packs (grouped by func, omitting default CSV/empty fields) plus _manifest.json for direct Agent file editing.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
+                    outPath = new { type = "string", description = "Target output directory (or file path when singleFile=true)." },
+                    tier = new { type = "string", description = "Optional tier filter: L1_CoreSkeleton (default), L2_ReachableGameplay, L3_BulkContentAndKojo, or 'all'." },
+                    filePrefix = new { type = "string", description = "Optional relative file prefix filter (e.g. 'ERB/KOJO/' or 'CSV/')." },
+                    csvOnly = new { type = "boolean", description = "Export CSV entries only." },
+                    erbOnly = new { type = "boolean", description = "Export ERB/ERH entries only." },
+                    singleFile = new { type = "boolean", description = "Export all matching items into one JSON file instead of per-file directory + _manifest.json (default false)." },
+                    clean = new { type = "boolean", description = "Delete stale *.json and empty subdirectories under outPath before exporting (default false)." }
+                },
+                required = new[] { "outPath" }
+            }
+        },
+        new
+        {
+            name = "eraloc_import",
+            description = "Bulk import translated JSON file/directory (supports v2 functions[].items, v1 items, or {hash: trans}; skips _manifest.json and empty translations) with TranslationLinter validation.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
+                    inPath = new { type = "string", description = "Path to a translated JSON file or directory containing exported JSON packs." },
+                    strict = new { type = "boolean", description = "Enable strict placeholder/structure lint gate (default true)." },
+                    checkGlossary = new { type = "boolean", description = "Validate against translated CSV glossary terms (default true)." }
+                },
+                required = new[] { "inPath" }
+            }
+        },
+        new
+        {
+            name = "eraloc_lint",
+            description = "Run standalone lease-free TranslationLinter checks across translated entries in SQLite.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    dbPath = new { type = "string", description = "Optional path to eraloc.db." },
+                    gameDir = new { type = "string", description = "Optional game directory to read emuera.config PRINTC width." },
+                    limit = new { type = "integer", description = "Maximum lint issues to return (default 200)." },
+                    includeFormat = new { type = "boolean", description = "Include placeholder/format/PRINTC checks (default true)." },
+                    includeGlossary = new { type = "boolean", description = "Include CSV glossary consistency checks (default true)." }
+                }
+            }
+        },
+        new
+        {
             name = "eraloc_apply",
             description = "Write translated entries back to a new output directory using exact UTF-8 spans with zero-.als numeric-lowered linkage (lowering CSV/ERB subscripts and GETNUM to numeric indices while syncing *NAME/CSTR logic comparisons).",
             inputSchema = new

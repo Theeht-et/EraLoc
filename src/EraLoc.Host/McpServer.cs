@@ -477,27 +477,32 @@ public sealed partial class McpServer
     {
         string gameDir = args["gameDir"]?.GetValue<string>()
             ?? throw new ArgumentException("Missing required argument: gameDir");
-        bool smoke = args["smoke"]?.GetValue<bool>() ?? false;
-        var casesNode = args["cases"];
-        var cases = casesNode != null
-            ? JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), AgentTranslationDefaults.JsonOpts)
+        int maxLineWidthChars = args["maxLineWidthChars"]?.GetValue<int>() ?? 0;
+        int maxLineWidthPx = args["maxLineWidthPx"]?.GetValue<int>() ?? 0;
+        bool checkPlaceholders = args["checkUnresolvedPlaceholders"]?.GetValue<bool>() ?? true;
+        var scopeFunctions = args["coverageScopeFunctions"] is JsonArray scopeArr
+            ? scopeArr.Select(n => n?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).ToList()
             : null;
-        string? overlayPath = args["overlayPath"]?.GetValue<string>();
-        int maxWidthChars = args["maxLineWidthChars"]?.GetValue<int>() ?? 0;
-        int maxWidthPx = args["maxLineWidthPx"]?.GetValue<int>() ?? 0;
-        bool includePreview = args["includeOutputPreview"]?.GetValue<bool>() ?? false;
-        bool detectResidual = args["detectResidualJapanese"]?.GetValue<bool>() ?? false;
 
-        var result = HostWorkflows.RunBatch(
+        bool smoke = args["smoke"]?.GetValue<bool>() ?? false;
+        List<BatchTestCase> cases = args["cases"] is JsonNode casesNode
+            ? (JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), AgentTranslationDefaults.JsonOpts) ?? [])
+            : [];
+        string? overlayPath = args["overlayPath"]?.GetValue<string>();
+        bool includeOutputPreview = args["includeOutputPreview"]?.GetValue<bool>() ?? false;
+        bool detectResidualJapanese = args["detectResidualJapanese"]?.GetValue<bool>() ?? false;
+
+        return HostWorkflows.RunBatch(
             gameDir: gameDir,
             cases: cases,
             smoke: smoke,
             overlayPath: overlayPath,
-            maxLineWidthChars: maxWidthChars,
-            maxLineWidthPx: maxWidthPx,
-            includeOutputPreview: includePreview,
-            detectResidualJapanese: detectResidual);
-        return result;
+            maxLineWidthChars: maxLineWidthChars,
+            maxLineWidthPx: maxLineWidthPx,
+            checkUnresolvedPlaceholders: checkPlaceholders,
+            coverageScopeFunctions: scopeFunctions,
+            includeOutputPreview: includeOutputPreview,
+            detectResidualJapanese: detectResidualJapanese);
     }
 
     private object CallReadSource(JsonObject args)
