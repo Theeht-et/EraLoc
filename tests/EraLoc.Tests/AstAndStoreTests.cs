@@ -755,7 +755,7 @@ public sealed class AstAndStoreTests
                 root,
                 outDir,
                 store.GetWriteBackOccurrences(),
-                new WriteBackOptions());
+                new WriteBackOptions(CsvMode: CsvWriteBackMode.AliasSidecar));
 
             Assert.Equal(0, wbReport.SkippedOccurrences);
             Assert.Equal(1, wbReport.GeneratedAliasFiles);
