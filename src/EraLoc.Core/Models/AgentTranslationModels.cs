@@ -129,8 +129,15 @@ public sealed record WriteBackOccurrence(
     string Translation
 );
 
+public enum CsvWriteBackMode
+{
+    NumericLowered = 0,
+    AliasSidecar = 1
+}
+
 public sealed record WriteBackOptions(
-    bool CompensateAlignmentPadding = true
+    bool CompensateAlignmentPadding = true,
+    CsvWriteBackMode CsvMode = CsvWriteBackMode.NumericLowered
 );
 
 public sealed record WriteBackSkippedItem(
@@ -154,7 +161,11 @@ public sealed record WriteBackReport(
     IReadOnlyList<WriteBackSkippedItem>? SkippedItems = null,
     int PreservedCsvOccurrences = 0,
     int GeneratedAliasFiles = 0,
-    int GeneratedAliasEntries = 0
+    int GeneratedAliasEntries = 0,
+    int LoweredCharaRows = 0,
+    int LoweredErbSubscripts = 0,
+    int LoweredGetnumCalls = 0,
+    int SyncedLogicComparisons = 0
 );
 
 public sealed record EmueraDiagnosticItem(

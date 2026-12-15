@@ -17,7 +17,8 @@ public static class ApplyWorkflow
     public static ApplyWorkflowResult Execute(
         string gameDir,
         string outDir,
-        string dbPath)
+        string dbPath,
+        CsvWriteBackMode csvMode = CsvWriteBackMode.NumericLowered)
     {
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string fullGame = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -37,7 +38,7 @@ public static class ApplyWorkflow
             gameDir,
             outDir,
             occurrences,
-            new WriteBackOptions(CompensateAlignmentPadding: true));
+            new WriteBackOptions(CompensateAlignmentPadding: true, CsvMode: csvMode));
 
         if (report.AppliedOccurrences > 0 && EmueraConfigReader.IsJapaneseDefaultFont(emueraConfig.FontName))
         {
