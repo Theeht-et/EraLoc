@@ -105,6 +105,7 @@ jobs:
           cp "dist/${{ matrix.rid }}/${{ matrix.bin }}" "stage/${{ matrix.rid }}/"
           cp README.md "stage/${{ matrix.rid }}/"
           if [ -f mcp.example.json ]; then cp mcp.example.json "stage/${{ matrix.rid }}/"; fi
+          if [ -d skills ]; then cp -r skills "stage/${{ matrix.rid }}/"; fi
 
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
