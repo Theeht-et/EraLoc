@@ -364,6 +364,18 @@ public static class Program
         bool includeFormat,
         bool includeGlossary)
     {
+        var (exitCode, payload) = LintCore(dbPath, gameDir, limit, includeFormat, includeGlossary);
+        Console.WriteLine(JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts));
+        return exitCode;
+    }
+
+    internal static (int ExitCode, object Payload) LintCore(
+        string dbPath,
+        string? gameDir,
+        int limit = 200,
+        bool includeFormat = true,
+        bool includeGlossary = true)
+    {
         int maxPrintCWidth = !string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir)
             ? EraLoc.Emuera.EmueraConfigReader.ReadFromDirectory(gameDir).PrintCLength ?? TranslationLinter.DefaultMaxPrintCWidth
             : TranslationLinter.DefaultMaxPrintCWidth;
@@ -374,8 +386,8 @@ public static class Program
             maxIssues: limit,
             includeFormatChecks: includeFormat,
             includeGlossaryChecks: includeGlossary);
-        Console.WriteLine(JsonSerializer.Serialize(new { ok = report.ErrorCount == 0, dbPath, report }, AgentTranslationDefaults.JsonOpts));
-        return report.ErrorCount == 0 ? 0 : 2;
+        bool ok = report.ErrorCount == 0;
+        return (ok ? 0 : 2, new { ok, dbPath, report });
     }
 
     private static int RunExportPendingCli(
@@ -387,9 +399,23 @@ public static class Program
         bool singleFile,
         bool clean = false)
     {
+        var payload = ExportPendingCore(dbPath, outPath, tierArg, filePrefix, csvOnly, singleFile, clean);
+        Console.WriteLine(JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts));
+        return 0;
+    }
+
+    internal static object ExportPendingCore(
+        string dbPath,
+        string outPath,
+        string? tierArg,
+        string? filePrefix,
+        bool? csvOnly,
+        bool singleFile,
+        bool clean = false)
+    {
         TranslationTier? tier = string.Equals(tierArg, "all", StringComparison.OrdinalIgnoreCase)
             ? null
-            : HostWorkflows.ParseOptionalTranslationTier(tierArg, "--tier") ?? TranslationTier.L1_CoreSkeleton;
+            : HostWorkflows.ParseOptionalTranslationTier(tierArg, "tier") ?? TranslationTier.L1_CoreSkeleton;
 
         using var store = new SqliteStore(dbPath);
         var items = store.GetPendingWorkItems(tier, filePrefix, csvOnly);
@@ -469,7 +495,7 @@ public static class Program
             File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, AgentTranslationDefaults.JsonOpts));
         }
 
-        Console.WriteLine(JsonSerializer.Serialize(new
+        return new
         {
             ok = true,
             dbPath,
@@ -480,8 +506,7 @@ public static class Program
             fileCount,
             itemCount = items.Count,
             manifestPath
-        }, AgentTranslationDefaults.JsonOpts));
-        return 0;
+        };
     }
 
     private static int RunImportCli(
@@ -489,6 +514,19 @@ public static class Program
         string? inPath,
         bool strict,
         bool checkGlossary)
+    {
+        string? stdinJson = string.IsNullOrWhiteSpace(inPath) ? Console.In.ReadToEnd() : null;
+        var (exitCode, payload) = ImportCore(dbPath, inPath, strict, checkGlossary, stdinJson);
+        Console.WriteLine(JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts));
+        return exitCode;
+    }
+
+    internal static (int ExitCode, object Payload) ImportCore(
+        string dbPath,
+        string? inPath,
+        bool strict = true,
+        bool checkGlossary = true,
+        string? rawJsonFallback = null)
     {
         var items = new List<AgentCommitItem>();
         int filesProcessed = 0;
@@ -504,7 +542,7 @@ public static class Program
             {
                 if (File.Exists(Path.Combine(inPath, "_manifest.json")))
                 {
-                    Console.WriteLine(JsonSerializer.Serialize(new
+                    return (0, new
                     {
                         ok = true,
                         dbPath,
@@ -514,10 +552,9 @@ public static class Program
                         acceptedCount = 0,
                         propagatedOccurrences = 0,
                         rejectedCount = 0
-                    }, AgentTranslationDefaults.JsonOpts));
-                    return 0;
+                    });
                 }
-                return Fail($"No *.json files found under directory: {inPath}");
+                return (1, new { ok = false, error = $"No *.json files found under directory: {inPath}" });
             }
 
             foreach (string f in jsonFiles)
@@ -530,18 +567,18 @@ public static class Program
         }
         else
         {
-            string rawJson = !string.IsNullOrWhiteSpace(inPath)
+            string? rawJson = !string.IsNullOrWhiteSpace(inPath)
                 ? File.ReadAllText(inPath)
-                : Console.In.ReadToEnd();
+                : rawJsonFallback;
             if (string.IsNullOrWhiteSpace(rawJson))
-                return Fail("Missing translations JSON (pass --in <file|dir> or pipe via stdin).");
+                return (1, new { ok = false, error = "Missing translations JSON (pass --in <file|dir> or pipe via stdin)." });
             filesProcessed = 1;
             ParseImportItems(rawJson, items, ref skippedEmptyCount);
         }
 
         if (items.Count == 0)
         {
-            Console.WriteLine(JsonSerializer.Serialize(new
+            return (0, new
             {
                 ok = true,
                 dbPath,
@@ -551,15 +588,15 @@ public static class Program
                 acceptedCount = 0,
                 propagatedOccurrences = 0,
                 rejectedCount = 0
-            }, AgentTranslationDefaults.JsonOpts));
-            return 0;
+            });
         }
 
         using var store = new SqliteStore(dbPath);
         var report = store.CommitTranslations(items, strict: strict, checkGlossary: checkGlossary);
-        Console.WriteLine(JsonSerializer.Serialize(new
+        bool ok = report.Rejections.Count == 0;
+        return (ok ? 0 : 2, new
         {
-            ok = report.Rejections.Count == 0,
+            ok,
             dbPath,
             filesProcessed,
             submittedCount = items.Count,
@@ -570,8 +607,7 @@ public static class Program
             rejections = report.Rejections,
             warningCount = report.Warnings?.Count ?? 0,
             warnings = report.Warnings
-        }, AgentTranslationDefaults.JsonOpts));
-        return report.Rejections.Count == 0 ? 0 : 2;
+        });
     }
 
     private static string FormatPendingPackV2(
@@ -926,15 +962,13 @@ public static class Program
 
     private static int RunSetCallRulesCli(string dbPath, string? rulesPath, bool merge, string? gameDir)
     {
-        string rawJson;
-        if (!string.IsNullOrWhiteSpace(rulesPath))
-            rawJson = File.ReadAllText(rulesPath);
-        else if (Console.IsInputRedirected)
-            rawJson = Console.In.ReadToEnd();
-        else
-            return Fail("Missing --rules <rules.json> (or pipe JSON via stdin)");
+        string raw = !string.IsNullOrWhiteSpace(rulesPath)
+            ? File.ReadAllText(rulesPath)
+            : Console.In.ReadToEnd();
+        if (string.IsNullOrWhiteSpace(raw))
+            return Fail("Missing rules JSON (pass --rules <file> or pipe via stdin).");
 
-        var rules = JsonSerializer.Deserialize<List<CallRule>>(rawJson, AgentTranslationDefaults.JsonOpts) ?? [];
+        var rules = JsonSerializer.Deserialize<List<CallRule>>(raw, AgentTranslationDefaults.JsonOpts) ?? [];
         var result = HostWorkflows.SetCallRules(dbPath, rules, merge, gameDir);
         Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
         return 0;
@@ -974,12 +1008,12 @@ public static class Program
                         [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
-              export-pending --db <path> --out <dir|file> [--tier L1_...|all] [--file-prefix P] [--csv-only|--erb-only] [--single-file] [--clean]  Export pending entries + _manifest.json for Agent translation
-              import    --db <path> --in <file|dir> [--no-strict] [--no-glossary]  Bulk import translated JSON file/dir with lint validation
-              lint      --db <path> [--game <dir>] [--limit 200] [--no-format] [--no-glossary]  Validate translations in DB
+              export-pending --db <path> --out <dir|file> [--tier L1_...|all] [--file-prefix P] [--csv-only|--erb-only] [--single-file] [--clean]  Export pending entries (schemaVersion 2 grouped by func) + _manifest.json
+              import    --db <path> --in <file|dir> [--no-strict] [--no-glossary]  Bulk import translated JSON file/dir (v1/v2, skips _manifest.json & empty) with lint validation
+              lint      --db <path> [--game <dir>] [--limit 200] [--no-format] [--no-glossary]  Validate translations in DB (lease-free)
               apply     --game <dir> --db <path> --out <dir> [--no-progress]  Write translations back with zero-.als numeric linkage
               test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]
-                        [--max-funcs N] [--auto-explore N] [--preview] [--max-width N]  Unified tiered test engine
+                        [--max-funcs N] [--auto-explore N] [--preview] [--max-width N] [--no-progress]  Unified tiered test engine
               glossary-seed --db <path> [--csv-only]          Seed matching terms from built-in ERA dictionary
               glossary-list --db <path> [--table T] [--translated-only]  List glossary terms
               glossary-set  --db <path> [--table T --original O --translation X]  Upsert glossary terms
