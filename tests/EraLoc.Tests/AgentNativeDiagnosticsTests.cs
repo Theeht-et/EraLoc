@@ -57,12 +57,13 @@ public sealed class AgentNativeDiagnosticsTests
 
             var defaultOpts = new WriteBackOptions();
             Assert.True(defaultOpts.CompensateAlignmentPadding);
+            Assert.Equal(CsvWriteBackMode.NumericLowered, defaultOpts.CsvMode);
 
             var wbReport = new SourceWriteBack().ApplyToDirectory(
                 root,
                 outDir,
                 store.GetWriteBackOccurrences(),
-                defaultOpts);
+                new WriteBackOptions(CsvMode: CsvWriteBackMode.AliasSidecar));
 
             Assert.Equal(0, wbReport.SkippedOccurrences);
             Assert.True(wbReport.GeneratedAliasFiles >= 1);

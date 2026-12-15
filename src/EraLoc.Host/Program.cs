@@ -90,7 +90,8 @@ public static class Program
                 "apply" => RunApply(
                     GetArg("--game"),
                     GetArg("--db") ?? "eraloc.db",
-                    GetArg("--out")),
+                    GetArg("--out"),
+                    GetArg("--csv-mode")),
                 "query" => RunQuery(
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--file"),
@@ -318,15 +319,30 @@ public static class Program
         return 0;
     }
 
+    private static CsvWriteBackMode ParseCsvMode(string? csvModeArg)
+    {
+        if (string.IsNullOrWhiteSpace(csvModeArg))
+            return CsvWriteBackMode.NumericLowered;
+
+        return csvModeArg.Trim().ToLowerInvariant() switch
+        {
+            "numeric" or "numericlowered" or "numeric-lowered" => CsvWriteBackMode.NumericLowered,
+            "als" or "alias" or "aliassidecar" or "alias-sidecar" => CsvWriteBackMode.AliasSidecar,
+            _ => throw new ArgumentException($"Invalid --csv-mode '{csvModeArg}'. Use 'numeric' or 'alias'.")
+        };
+    }
+
     private static int RunApply(
         string? gameDir,
         string dbPath,
-        string? outDir)
+        string? outDir,
+        string? csvModeArg)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         if (string.IsNullOrWhiteSpace(outDir)) return Fail("Missing --out <dir>");
 
-        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath);
+        var csvMode = ParseCsvMode(csvModeArg);
+        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath, csvMode);
         Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
         return result.Ok ? 0 : 2;
     }
