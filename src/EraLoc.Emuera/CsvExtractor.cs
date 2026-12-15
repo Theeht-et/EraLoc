@@ -6,20 +6,6 @@ namespace EraLoc.Emuera;
 
 internal static class CsvExtractor
 {
-    private static readonly HashSet<string> SkippedCsvFiles = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "_RENAME", "VARIABLESIZE", "_DEFAULT", "_FIXED"
-    };
-
-    private static readonly HashSet<string> ReplaceDisplayKeys = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "お金の単位",
-        "起動時簡略表示",
-        "システムメニュー0",
-        "システムメニュー1",
-        "時間切れ表示"
-    };
-
     public static void ExtractCsvEntries(
         string gameDirectory,
         string csvRoot,
@@ -29,7 +15,7 @@ internal static class CsvExtractor
         foreach (string file in Directory.EnumerateFiles(csvRoot, "*.csv", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive }))
         {
             string fileStem = Path.GetFileNameWithoutExtension(file).ToUpperInvariant();
-            if (SkippedCsvFiles.Contains(fileStem))
+            if (EraCsvSchema.SkippedCsvFiles.Contains(fileStem))
                 continue;
 
             string rel = Path.GetRelativePath(gameDirectory, file).Replace('\\', '/');
@@ -88,7 +74,7 @@ internal static class CsvExtractor
                 }
                 else if (isReplace)
                 {
-                    if (!ReplaceDisplayKeys.Contains(col0))
+                    if (!EraCsvSchema.ReplaceDisplayKeys.Contains(col0))
                         continue;
 
                     if (!EraLineSpanScanner.TryGetCsvColumnSpan(raw, 1, out var repSpan, out string val) ||
@@ -171,9 +157,7 @@ internal static class CsvExtractor
 
             foreach (string raw in EraTextUtils.ReadGameLines(file))
             {
-                int semi = raw.IndexOf(';');
-                string withoutComment = semi >= 0 ? raw[..semi] : raw;
-                string trimmed = withoutComment.Trim();
+                string trimmed = EraLineSpanScanner.StripInlineComment(raw).Trim();
                 if (string.IsNullOrEmpty(trimmed))
                     continue;
 
