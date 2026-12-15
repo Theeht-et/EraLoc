@@ -99,6 +99,9 @@ public sealed partial class McpServer
                 "eraloc_commit_ir" => CallCommitIr(args),
                 "eraloc_auto_translate" => CallAutoTranslate(args),
                 "eraloc_export" => CallExport(args),
+                "eraloc_export_pending" => CallExportPending(args),
+                "eraloc_import" => CallImport(args),
+                "eraloc_lint" => CallLint(args),
                 "eraloc_apply" => CallApply(args),
                 "eraloc_glossary_list" => CallGlossaryList(args),
                 "eraloc_glossary_seed" => CallGlossarySeed(args),
@@ -269,6 +272,46 @@ public sealed partial class McpServer
         return new { ok = true, dbPath, outPath, exported };
     }
 
+    private object CallExportPending(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string outPath = args["outPath"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing required argument: outPath");
+        string? tier = args["tier"]?.GetValue<string>();
+        string? filePrefix = args["filePrefix"]?.GetValue<string>();
+        bool? csvOnly = args["csvOnly"]?.GetValue<bool>() == true
+            ? true
+            : args["erbOnly"]?.GetValue<bool>() == true ? false : null;
+        bool singleFile = args["singleFile"]?.GetValue<bool>() ?? false;
+        bool clean = args["clean"]?.GetValue<bool>() ?? false;
+
+        return Program.ExportPendingCore(dbPath, outPath, tier, filePrefix, csvOnly, singleFile, clean);
+    }
+
+    private object CallImport(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string inPath = args["inPath"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing required argument: inPath");
+        bool strict = args["strict"]?.GetValue<bool>() ?? true;
+        bool checkGlossary = args["checkGlossary"]?.GetValue<bool>() ?? true;
+
+        var (_, payload) = Program.ImportCore(dbPath, inPath, strict, checkGlossary);
+        return payload;
+    }
+
+    private object CallLint(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string? gameDir = args["gameDir"]?.GetValue<string>();
+        int limit = args["limit"]?.GetValue<int>() ?? 200;
+        bool includeFormat = args["includeFormat"]?.GetValue<bool>() ?? true;
+        bool includeGlossary = args["includeGlossary"]?.GetValue<bool>() ?? true;
+
+        var (_, payload) = Program.LintCore(dbPath, gameDir, limit, includeFormat, includeGlossary);
+        return payload;
+    }
+
     private object CallApply(JsonObject args)
     {
         string gameDir = args["gameDir"]?.GetValue<string>()
@@ -434,32 +477,27 @@ public sealed partial class McpServer
     {
         string gameDir = args["gameDir"]?.GetValue<string>()
             ?? throw new ArgumentException("Missing required argument: gameDir");
-        int maxLineWidthChars = args["maxLineWidthChars"]?.GetValue<int>() ?? 0;
-        int maxLineWidthPx = args["maxLineWidthPx"]?.GetValue<int>() ?? 0;
-        bool checkPlaceholders = args["checkUnresolvedPlaceholders"]?.GetValue<bool>() ?? true;
-        var scopeFunctions = args["coverageScopeFunctions"] is JsonArray scopeArr
-            ? scopeArr.Select(n => n?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).ToList()
-            : null;
-
         bool smoke = args["smoke"]?.GetValue<bool>() ?? false;
-        List<BatchTestCase> cases = args["cases"] is JsonNode casesNode
-            ? (JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), AgentTranslationDefaults.JsonOpts) ?? [])
-            : [];
+        var casesNode = args["cases"];
+        var cases = casesNode != null
+            ? JsonSerializer.Deserialize<List<BatchTestCase>>(casesNode.ToJsonString(), AgentTranslationDefaults.JsonOpts)
+            : null;
         string? overlayPath = args["overlayPath"]?.GetValue<string>();
-        bool includeOutputPreview = args["includeOutputPreview"]?.GetValue<bool>() ?? false;
-        bool detectResidualJapanese = args["detectResidualJapanese"]?.GetValue<bool>() ?? false;
+        int maxWidthChars = args["maxLineWidthChars"]?.GetValue<int>() ?? 0;
+        int maxWidthPx = args["maxLineWidthPx"]?.GetValue<int>() ?? 0;
+        bool includePreview = args["includeOutputPreview"]?.GetValue<bool>() ?? false;
+        bool detectResidual = args["detectResidualJapanese"]?.GetValue<bool>() ?? false;
 
-        return HostWorkflows.RunBatch(
+        var result = HostWorkflows.RunBatch(
             gameDir: gameDir,
             cases: cases,
             smoke: smoke,
             overlayPath: overlayPath,
-            maxLineWidthChars: maxLineWidthChars,
-            maxLineWidthPx: maxLineWidthPx,
-            checkUnresolvedPlaceholders: checkPlaceholders,
-            coverageScopeFunctions: scopeFunctions,
-            includeOutputPreview: includeOutputPreview,
-            detectResidualJapanese: detectResidualJapanese);
+            maxLineWidthChars: maxWidthChars,
+            maxLineWidthPx: maxWidthPx,
+            includeOutputPreview: includePreview,
+            detectResidualJapanese: detectResidual);
+        return result;
     }
 
     private object CallReadSource(JsonObject args)
