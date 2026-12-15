@@ -33,7 +33,7 @@ CSV tables (`Abl.csv`, `Talent.csv`, `Train.csv`, `Item.csv`, `Flag.csv`, `Chara
    - MCP: `eraloc_next_ir` with `{"tier": "L1_CoreSkeleton", "maxEntries": 80}` (returns `BatchId` and `IrPrompt`; no external `idMap` needed)
    - CLI: `dotnet run --project src/EraLoc.Host -- next-ir --db eraloc.db --tier L1_CoreSkeleton`
 2. Translate concisely and consistently (keep UI/stat labels short and natural).
-3. Commit via `eraloc_commit_ir` with `{"batchId": "<BatchId>", "translations": {"2A": "..."}}` (or CLI `commit-ir --db eraloc.db --batch <BatchId> --in tr.json`). Committed CSV terms automatically sync into the `glossary` table and appear in `[GLOSSARY]` hints in subsequent ERB chunks.
+3. Commit via `eraloc_commit_ir` with `{"batchId": "<BatchId>", "translations": {"7A3.2A": "..."}}` (or CLI `commit-ir --db eraloc.db --batch <BatchId> --in tr.json`). Committed CSV terms automatically sync into the `glossary` table and appear in `[GLOSSARY]` hints in subsequent ERB chunks.
 4. Optionally pin or adjust critical terms via `eraloc_glossary_upsert`.
 
 ### Phase 2: Translate ERB Scripts by Tier (`L1` -> `L2` -> `L3`)
@@ -44,7 +44,7 @@ Work through tiers in priority order:
 
 For each chunk:
 1. Call `eraloc_next_ir` with `{"tier": "<Tier>", "maxChars": 12000, "maxEntries": 80}` (optionally pass `filePrefix` such as `"ERB/KOJO/"` to shard work across parallel subagents without overlap).
-2. Translate every `[2A]` / `[B9]` short-ID item into natural target-language prose while honoring `[GLOSSARY]` hints and branch context (`IF`/`CASE`).
+2. Translate every `[7A3.2A]` / `[7A3.B9]` batch-scoped short-ID item into natural target-language prose while honoring `[GLOSSARY]` hints and branch context (`IF`/`CASE`).
 3. Commit via `eraloc_commit_ir` with `batchId` and `translations` (which runs the unified `TranslationLinter.ValidateCommit` gate).
 4. If any item is rejected, inspect the returned `LinterRejections` and `StoreRejectionDetails` (`Id`, `Original`, `Reason`, `RelFile`, `FuncName`, `LineNo`, `Hint`), fix the rejected IDs, and re-commit with the same `batchId` (already-accepted items are skipped automatically).
 5. If a subagent aborts mid-batch (or after `allowPartial: true`), use `eraloc_list_batches` to inspect active leases and call `eraloc_release_batch` (`batchId`) to release the lease immediately for other agents.

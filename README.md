@@ -10,7 +10,7 @@
   - 原生兼容 UTF-8 / Shift-JIS / UTF-16 LE & BE；核心系统 CSV 采用零 `.als` 数字下沉与静态联动替换（`SymbolLinkageRewriter`），将 ERB/Chara 符号下标与 `GETNUM` 下沉为数字索引并同步 `*NAME`/`CSTR` 逻辑比对，兼容各类传统 Emuera 启动器。
   - 单一 SQLite WAL 数据库存储，入库去重、写回自动传播到所有相同出现位置。
 - **专为 AI Agent 设计的 Pruned-IR 并发协议（`EraLoc.Host`）**
-  - 采用极简 **Pruned-IR** 格式（2 位字母数字短编号、`[GLOSSARY]` 术语提示、`[CONCAT_GROUP]`、`IF/CASE` 分支上下文），大幅减少 Token 消耗。
+  - 采用极简 **Pruned-IR** 格式（带批次前缀的短编号如 `7A3.2A`、`[GLOSSARY]` 术语提示、`[CONCAT_GROUP]`、`IF/CASE` 分支上下文），大幅减少 Token 消耗并防止跨批次错位写入。
   - 基于服务端 `ir_batches` 租约与 `filePrefix` 分片过滤，支持多子代理并发领批翻译不撞车。
   - 配备上下文浏览（`inspect-context`）、源码行读取（`read-source`）、未提取扫描（`scan-unextracted`）、提取诊断与误杀排查（`diagnostics`）、Agent 自定义 `CALL` 白/黑名单规则（`set-call-rules`）、文件进度统计（`progress-by-file`）、单条修正与回退（`query` / `update-text` / `reset-texts`）等 Agent 原生自愈工具。
 - **严格格式门禁与无头真机校验（`EraLoc.Core` + `EraLoc.Emuera`）**

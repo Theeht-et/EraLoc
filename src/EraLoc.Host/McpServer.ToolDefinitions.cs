@@ -15,7 +15,7 @@ public sealed partial class McpServer
                 {
                     gameDir = new { type = "string", description = "Path to the ERA game root directory (containing ERB/ and CSV/)." },
                     dbPath = new { type = "string", description = "Optional path to eraloc.db." },
-                    seedBuiltinGlossary = new { type = "boolean", description = "Automatically pre-fill matching glossary terms and exact Pending texts from the built-in ERA dictionary (default true)." }
+                    seedBuiltinGlossary = new { type = "boolean", description = "Automatically pre-fill matching glossary terms and exact Pending entries from the built-in ERA dictionary (default true)." }
                 },
                 required = new[] { "gameDir" }
             }
@@ -36,7 +36,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_next_ir",
-            description = "Lease the next pending translation chunk in token-saving Pruned-IR format (2-char alphanumeric IDs e.g. 2A/B9, branch diff, inline [CONCAT_GROUP], mini-glossary) with concurrency-safe server-side batchId.",
+            description = "Lease the next pending translation chunk in token-saving Pruned-IR format (batch-scoped short IDs e.g. 7A3.2A/7A3.B9, branch diff, inline [CONCAT_GROUP], mini-glossary) with concurrency-safe server-side batchId.",
             inputSchema = new
             {
                 type = "object",
@@ -55,7 +55,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_commit_ir",
-            description = "Commit Pruned-IR translations ({\"2A\": \"...\"}) by batchId returned from eraloc_next_ir, running Emuera Linter and glossary consistency checks during SQLite strict commit.",
+            description = "Commit Pruned-IR translations ({\"7A3.2A\": \"...\"}) by batchId returned from eraloc_next_ir, running Emuera Linter and glossary consistency checks during SQLite strict commit.",
             inputSchema = new
             {
                 type = "object",
@@ -63,7 +63,7 @@ public sealed partial class McpServer
                 {
                     dbPath = new { type = "string", description = "Optional path to eraloc.db." },
                     batchId = new { type = "string", description = "Leased batchId returned by eraloc_next_ir." },
-                    translations = new { type = "object", description = "JSON object (or JSON string) mapping 2-char alphanumeric IDs like 2A or B9 to translated strings." },
+                    translations = new { type = "object", description = "JSON object (or JSON string) mapping batch-scoped short IDs like 7A3.2A or 7A3.B9 to translated strings." },
                     allowPartial = new { type = "boolean", description = "Optional. Skip missing ID errors for partial commits (already-translated IDs are always skipped automatically)." }
                 },
                 required = new[] { "batchId", "translations" }
