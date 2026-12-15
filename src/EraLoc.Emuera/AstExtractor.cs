@@ -1,10 +1,8 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using EraLoc.Core.Models;
 using EraLoc.Core.Text;
 using MinorShift.Emuera.Analysis;
 using MinorShift.Emuera.Headless;
-using MinorShift.Emuera.Runtime.Script.Statements.Variable;
 using MinorShift.Emuera.Runtime.Script.Data;
 using MinorShift.Emuera.Runtime.Script.Statements;
 using MinorShift.Emuera.Runtime.Script.Statements.Expression;
@@ -15,27 +13,6 @@ namespace EraLoc.Emuera;
 
 public sealed partial class AstExtractor
 {
-    private static readonly HashSet<string> EntryFunctions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "SYSTEM_TITLE", "EVENTFIRST", "EVENTLOAD", "EVENTSHOP", "SHOW_SHOP", "USERSHOP",
-        "EVENTBUY", "SHOW_USERCOM", "USERCOM", "EVENTTRAIN", "EVENTCOM", "EVENTCOMEND",
-        "EVENTTURNEND", "EVENTEND", "TITLE_LOADGAME"
-    };
-
-    private static readonly string[] EntryPrefixes = ["EVENT", "COM", "ABLUP", "SHOW_", "USER", "SYSTEM_"];
-
-    private static readonly HashSet<string> OpeningSkeletonRoots = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "SYSTEM_TITLE", "TITLE_LOADGAME", "EVENTFIRST", "EVENTLOAD"
-    };
-
-    private static readonly HashSet<string> ShopLoopSkeletonRoots = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "SHOW_SHOP", "USERSHOP", "SHOW_USERCOM", "USERCOM", "SYSTEM_AUTOSAVE"
-    };
-
-    private const int MaxDynamicFanoutForSkeleton = 5;
-
     private static readonly HashSet<FunctionCode> StandardPrintCodes =
     [
         FunctionCode.PRINT, FunctionCode.PRINTL, FunctionCode.PRINTW,
@@ -75,29 +52,11 @@ public sealed partial class AstExtractor
         FunctionCode.ENDLIST, FunctionCode.ENDDATA
     ];
 
-    [GeneratedRegex(@"^@([A-Za-z0-9_\u3000-\u9fff\uff00-\uffef]+)")]
-    private static partial Regex FuncDefRegex();
-
     [GeneratedRegex(@"<[^>]*>")]
     private static partial Regex HtmlTagStripRegex();
 
     [GeneratedRegex(@"title\s*=\s*(['""])(.*?)\1", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex HtmlTitleAttrRegex();
-
-    [GeneratedRegex(@"^\s*#DEFINE\s+([^\s;]+)\s+""((?:[^""\\]|\\.)*)""\s*(?:;.*)?$", RegexOptions.IgnoreCase)]
-    private static partial Regex ErhDefineStringRegex();
-
-    [GeneratedRegex(@"^\s*#DIMS\s+(?:(?:CONST|SAVEDATA|CHARADATA|GLOBAL|DYNAMIC|REF)\s+)*([^\s,=;]+)", RegexOptions.IgnoreCase)]
-    private static partial Regex ErhDimsHeaderRegex();
-
-    [GeneratedRegex(@"^(?:CALL|CALLFORM|JUMP|JUMPFORM|TRYCALL|TRYCALLFORM|TRYCCALL|TRYCCALLFORM|TRYJUMP|TRYJUMPFORM|CALLEVENT|CALLF|CALLFORMF)\s+([A-Za-z0-9_\u3000-\u9fff\uff00-\uffef]+)", RegexOptions.IgnoreCase)]
-    private static partial Regex CallTargetRegex();
-
-    [GeneratedRegex(@"^(?:CALLFORM|JUMPFORM|TRYCALLFORM|TRYCCALLFORM|TRYJUMPFORM|CALLFORMF)\s+([A-Za-z0-9_\u3000-\u9fff\uff00-\uffef]{3,})[{％%]", RegexOptions.IgnoreCase)]
-    private static partial Regex DynamicCallPrefixRegex();
-
-    [GeneratedRegex(@"^(PRINT(?:FORM|FORMW|FORML|FORMLC|PLAINFORM|PLAIN|SINGLEFORM|SINGLE|BUTTONLC|BUTTONC|BUTTON|W|L|C|S|V|D|K|DATA|DATAL)?|HTML_PRINT|DRAWLINEFORM|REUSELASTLINE|DATAFORM|DATA)\b(.*)$", RegexOptions.IgnoreCase)]
-    private static partial Regex PrintCmdRegex();
 
     public ExtractionBundle ExtractFromGame(string gameDirectory, IReadOnlyList<CallRule>? callRules = null)
     {
@@ -152,12 +111,12 @@ public sealed partial class AstExtractor
 
         if (!astSucceeded && Directory.Exists(erbRoot))
         {
-            ExtractErbWithRegexFallback(gameDirectory, erbRoot, outFuncs, outItems);
+            ErbRegexFallbackExtractor.ExtractErbWithRegexFallback(gameDirectory, erbRoot, outFuncs, outItems);
         }
 
         if (Directory.Exists(erbRoot))
         {
-            ExtractErhHeaderConstants(gameDirectory, erbRoot, outItems);
+            ErbRegexFallbackExtractor.ExtractErhHeaderConstants(gameDirectory, erbRoot, outItems);
         }
 
         outItems.AddRange(csvItems);
@@ -302,7 +261,7 @@ public sealed partial class AstExtractor
                     count++;
                     if (cur is InstructionLine instr)
                     {
-                        CollectCallTargets(instr, callEdges[fn], dynamicCallPrefixes[fn], GetRawLine(instr.Position));
+                        CallGraphAnalyzer.CollectCallTargets(instr, callEdges[fn], dynamicCallPrefixes[fn], GetRawLine(instr.Position));
                     }
                     cur = cur.NextLine;
                 }
@@ -317,8 +276,8 @@ public sealed partial class AstExtractor
                 }
             }
 
-            var reachable = ComputeReachableFunctions(funcMeta.Keys, callEdges, fn => funcMeta[fn].IsEvent, dynamicCallPrefixes);
-            var skeletonDepths = ComputeSkeletonDepths(funcMeta.Keys, callEdges, dynamicCallPrefixes);
+            var reachable = CallGraphAnalyzer.ComputeReachableFunctions(funcMeta.Keys, callEdges, fn => funcMeta[fn].IsEvent, dynamicCallPrefixes);
+            var skeletonDepths = CallGraphAnalyzer.ComputeSkeletonDepths(funcMeta.Keys, callEdges, dynamicCallPrefixes);
 
             foreach (var (fn, (rel, lineCount, _)) in funcMeta)
             {
@@ -378,7 +337,7 @@ public sealed partial class AstExtractor
                                 {
                                     if (dataLine.Position == null) continue;
                                     string rawData = GetRawLine(dataLine.Position);
-                                    var (payload, spanStart, spanEnd) = ExtractPayloadAfterKeyword(rawData, dataLine.FunctionCode.ToString());
+                                    var (payload, spanStart, spanEnd) = EraLineSpanScanner.ExtractPayloadAfterKeyword(rawData, dataLine.FunctionCode.ToString());
                                     AddErbItemIfTranslatable(
                                         outItems,
                                         payload,
@@ -442,7 +401,7 @@ public sealed partial class AstExtractor
                     else if (StandardPrintCodes.Contains(code))
                     {
                         string rawLine = GetRawLine(instr.Position);
-                        var (payload, spanStart, spanEnd) = ExtractPayloadAfterKeyword(rawLine, code.ToString());
+                        var (payload, spanStart, spanEnd) = EraLineSpanScanner.ExtractPayloadAfterKeyword(rawLine, code.ToString());
                         AddErbItemIfTranslatable(
                             outItems,
                             payload,
@@ -455,8 +414,8 @@ public sealed partial class AstExtractor
                             code.ToString().ToUpperInvariant(),
                             branchPath,
                             splitLarge ? currentBlock : null,
-                                        logicKeyStrings,
-                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                            logicKeyStrings,
+                            locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                     }
                     else if (code is FunctionCode.CALL or FunctionCode.CALLFORM or FunctionCode.TRYCALL or FunctionCode.TRYCALLFORM
                         or FunctionCode.TRYCCALL or FunctionCode.TRYCCALLFORM or FunctionCode.CALLF or FunctionCode.CALLFORMF)
@@ -534,7 +493,6 @@ public sealed partial class AstExtractor
                             }
                         }
                     }
-
                     else if (safeReturnByLine != null && safeReturnByLine.TryGetValue(instr.Position.Value.LineNo, out var retSpans))
                     {
                         foreach (var sp in retSpans)
@@ -554,8 +512,8 @@ public sealed partial class AstExtractor
                                 sp.CommandKind,
                                 branchPath,
                                 splitLarge ? currentBlock : null,
-                                        logicKeyStrings,
-                                        locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
+                                logicKeyStrings,
+                                locked => { logicKeyLockedCount++; if (logicKeyLockedSamples.Count < 10) logicKeyLockedSamples.Add(locked); });
                         }
                     }
                     else if (safeAssignByLine != null && safeAssignByLine.TryGetValue(instr.Position.Value.LineNo, out var assignSpans))
@@ -604,69 +562,6 @@ public sealed partial class AstExtractor
         diagnostics = localDiag;
         return inspected;
     }
-
-    private static void CollectCallTargets(InstructionLine instr, HashSet<string> targets, HashSet<string> dynamicPrefixes, string rawLine)
-    {
-        if (instr.Argument is SpCallArgment callArg)
-        {
-            if (callArg.CallFunc?.TopLabel != null)
-                targets.Add(callArg.CallFunc.TopLabel.LabelName);
-            else if (callArg.FuncnameTerm is SingleStrTerm sst)
-                targets.Add(sst.Str);
-        }
-        else if (instr.Argument is SpCallFArgment callFArg)
-        {
-            if (callFArg.FuncnameTerm is SingleStrTerm sst)
-                targets.Add(sst.Str);
-        }
-
-        if (instr.callList != null)
-        {
-            foreach (var sub in instr.callList)
-            {
-                if (sub.Argument is SpCallArgment subArg)
-                {
-                    if (subArg.CallFunc?.TopLabel != null)
-                        targets.Add(subArg.CallFunc.TopLabel.LabelName);
-                    else if (subArg.FuncnameTerm is SingleStrTerm sst)
-                        targets.Add(sst.Str);
-                }
-            }
-        }
-
-        foreach (var expr in AstWalker.EnumerateArgumentExpressions(instr.Argument))
-        {
-            AstWalker.WalkExpression(expr, e =>
-            {
-                if (e is SuperUserDefinedMethodTerm udm)
-                {
-                    string? callee = udm.Call?.TopLabel?.LabelName;
-                    if (!string.IsNullOrEmpty(callee))
-                        targets.Add(callee);
-                }
-            });
-        }
-
-        if (!string.IsNullOrWhiteSpace(rawLine))
-        {
-            string trimmed = rawLine.Trim();
-            var dm = DynamicCallPrefixRegex().Match(trimmed);
-            if (dm.Success)
-            {
-                dynamicPrefixes.Add(dm.Groups[1].Value);
-            }
-            else
-            {
-                var cm = CallTargetRegex().Match(trimmed);
-                if (cm.Success)
-                    targets.Add(cm.Groups[1].Value);
-            }
-        }
-    }
-
-
-    private static (string Payload, int SpanStart, int SpanEnd) ExtractPayloadAfterKeyword(string rawLine, string keyword) =>
-        EraLineSpanScanner.ExtractPayloadAfterKeyword(rawLine, keyword);
 
     private static List<AstSpanItem> ExtractPrintButtonSpans(InstructionLine instr, string rawLine)
     {
@@ -740,200 +635,7 @@ public sealed partial class AstExtractor
         return refined;
     }
 
-    private static HashSet<string> ComputeReachableFunctions(
-        IEnumerable<string> allFuncs,
-        Dictionary<string, HashSet<string>> callEdges,
-        Func<string, bool>? extraRootPredicate = null,
-        Dictionary<string, HashSet<string>>? dynamicCallPrefixes = null)
-    {
-        var funcSet = new HashSet<string>(allFuncs, StringComparer.OrdinalIgnoreCase);
-        var reachable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var queue = new Queue<string>();
-
-        var prefixMatches = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        if (dynamicCallPrefixes != null)
-        {
-            foreach (var prefixes in dynamicCallPrefixes.Values)
-            {
-                foreach (string p in prefixes)
-                {
-                    prefixMatches.TryAdd(p, new List<string>());
-                }
-            }
-            if (prefixMatches.Count > 0)
-            {
-                var uniquePrefixes = prefixMatches.Keys.ToArray();
-                foreach (string fn in funcSet)
-                {
-                    foreach (string p in uniquePrefixes)
-                    {
-                        if (fn.StartsWith(p, StringComparison.OrdinalIgnoreCase))
-                            prefixMatches[p].Add(fn);
-                    }
-                }
-            }
-        }
-
-        foreach (string fn in funcSet)
-        {
-            if (EntryFunctions.Contains(fn) ||
-                EntryPrefixes.Any(p => fn.StartsWith(p, StringComparison.OrdinalIgnoreCase)) ||
-                (extraRootPredicate?.Invoke(fn) ?? false))
-            {
-                reachable.Add(fn);
-                queue.Enqueue(fn);
-            }
-        }
-
-        while (queue.Count > 0)
-        {
-            string cur = queue.Dequeue();
-            if (callEdges.TryGetValue(cur, out var targets))
-            {
-                foreach (string nxt in targets)
-                {
-                    if (funcSet.Contains(nxt) && reachable.Add(nxt))
-                        queue.Enqueue(nxt);
-                }
-            }
-            if (dynamicCallPrefixes != null && dynamicCallPrefixes.TryGetValue(cur, out var prefixes))
-            {
-                foreach (string p in prefixes)
-                {
-                    if (!prefixMatches.TryGetValue(p, out var matched)) continue;
-                    foreach (string nxt in matched)
-                    {
-                        if (reachable.Add(nxt))
-                            queue.Enqueue(nxt);
-                    }
-                }
-            }
-        }
-
-        return reachable;
-    }
-
-    public static Dictionary<string, int> ComputeSkeletonDepths(
-        IEnumerable<string> allFuncs,
-        Dictionary<string, HashSet<string>> callEdges,
-        Dictionary<string, HashSet<string>>? dynamicCallPrefixes = null,
-        int maxDepth = EraTextUtils.CoreSkeletonMaxDepth,
-        int maxDynamicFanout = MaxDynamicFanoutForSkeleton)
-    {
-        var funcSet = new HashSet<string>(allFuncs, StringComparer.OrdinalIgnoreCase);
-        var depths = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var queue = new Queue<string>();
-
-        var prefixMatches = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        if (dynamicCallPrefixes != null)
-        {
-            foreach (var prefixes in dynamicCallPrefixes.Values)
-            {
-                foreach (string p in prefixes)
-                    prefixMatches.TryAdd(p, new List<string>());
-            }
-            if (prefixMatches.Count > 0)
-            {
-                var uniquePrefixes = prefixMatches.Keys.ToArray();
-                foreach (string fn in funcSet)
-                {
-                    foreach (string p in uniquePrefixes)
-                    {
-                        if (fn.StartsWith(p, StringComparison.OrdinalIgnoreCase))
-                            prefixMatches[p].Add(fn);
-                    }
-                }
-            }
-        }
-
-        // Phase 1: Full opening-flow closure (SYSTEM_TITLE / TITLE_LOADGAME / EVENTFIRST / EVENTLOAD)
-        // Expands without depth cutoff so deep opening/character-creation menus stay T1,
-        // but stops at ShopLoopSkeletonRoots so opening doesn't spill into L2 gameplay.
-        foreach (string fn in funcSet)
-        {
-            if (OpeningSkeletonRoots.Contains(fn) && depths.TryAdd(fn, 0))
-                queue.Enqueue(fn);
-        }
-
-        while (queue.Count > 0)
-        {
-            string cur = queue.Dequeue();
-            int curDepth = depths[cur];
-
-            void TryEnqueueOpening(string nxt)
-            {
-                if (!funcSet.Contains(nxt)) return;
-                if (ShopLoopSkeletonRoots.Contains(nxt))
-                {
-                    depths.TryAdd(nxt, 0);
-                    return;
-                }
-                if (depths.TryAdd(nxt, curDepth + 1))
-                    queue.Enqueue(nxt);
-            }
-
-            if (callEdges.TryGetValue(cur, out var targets))
-            {
-                foreach (string nxt in targets)
-                    TryEnqueueOpening(nxt);
-            }
-
-            if (dynamicCallPrefixes != null && dynamicCallPrefixes.TryGetValue(cur, out var prefixes))
-            {
-                foreach (string p in prefixes)
-                {
-                    if (!prefixMatches.TryGetValue(p, out var matched)) continue;
-                    if (matched.Count == 0 || matched.Count > maxDynamicFanout) continue;
-                    foreach (string nxt in matched)
-                        TryEnqueueOpening(nxt);
-                }
-            }
-        }
-
-        // Phase 2: Bounded BFS (maxDepth) from main shop/command loop roots (SHOW_SHOP, USERSHOP, etc.)
-        var shopQueue = new Queue<(string Func, int ShopDepth)>();
-        foreach (string fn in funcSet)
-        {
-            if (ShopLoopSkeletonRoots.Contains(fn))
-            {
-                depths.TryAdd(fn, 0);
-                shopQueue.Enqueue((fn, 0));
-            }
-        }
-
-        while (shopQueue.Count > 0)
-        {
-            var (cur, curShopDepth) = shopQueue.Dequeue();
-            if (curShopDepth >= maxDepth) continue;
-
-            if (callEdges.TryGetValue(cur, out var targets))
-            {
-                foreach (string nxt in targets)
-                {
-                    if (funcSet.Contains(nxt) && depths.TryAdd(nxt, curShopDepth + 1))
-                        shopQueue.Enqueue((nxt, curShopDepth + 1));
-                }
-            }
-
-            if (dynamicCallPrefixes != null && dynamicCallPrefixes.TryGetValue(cur, out var prefixes))
-            {
-                foreach (string p in prefixes)
-                {
-                    if (!prefixMatches.TryGetValue(p, out var matched)) continue;
-                    if (matched.Count == 0 || matched.Count > maxDynamicFanout) continue;
-                    foreach (string nxt in matched)
-                    {
-                        if (depths.TryAdd(nxt, curShopDepth + 1))
-                            shopQueue.Enqueue((nxt, curShopDepth + 1));
-                    }
-                }
-            }
-        }
-
-        return depths;
-    }
-
-    private static void AddErbItemIfTranslatable(
+    internal static void AddErbItemIfTranslatable(
         List<ExtractedItem> outItems,
         string payload,
         TranslationTier ftier,
@@ -976,309 +678,13 @@ public sealed partial class AstExtractor
         ));
     }
 
-    private void ExtractErbWithRegexFallback(
-        string gameDirectory,
-        string erbRoot,
-        List<ExtractedFunction> outFuncs,
-        List<ExtractedItem> outItems)
-    {
-        var funcDefs = new Dictionary<string, (string RelFile, List<(int LineNo, string Line)> Lines)>(StringComparer.OrdinalIgnoreCase);
-        var callEdges = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (string file in Directory.EnumerateFiles(erbRoot, "*.erb", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive }))
-        {
-            string rel = Path.GetRelativePath(gameDirectory, file).Replace('\\', '/');
-            string curFunc = $"__TOPLEVEL__:{rel}";
-            funcDefs[curFunc] = (rel, new List<(int, string)>());
-            callEdges.TryAdd(curFunc, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-
-            string[] lines = EraTextUtils.ReadGameLines(file);
-            for (int i = 0; i < lines.Length; i++)
-            {
-                string raw = lines[i];
-                string s = raw.Trim();
-                if (s.StartsWith(';'))
-                {
-                    funcDefs[curFunc].Lines.Add((i + 1, raw));
-                    continue;
-                }
-
-                var fm = FuncDefRegex().Match(s);
-                if (fm.Success)
-                {
-                    curFunc = fm.Groups[1].Value;
-                    funcDefs[curFunc] = (rel, new List<(int, string)> { (i + 1, raw) });
-                    callEdges.TryAdd(curFunc, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-                    continue;
-                }
-
-                funcDefs[curFunc].Lines.Add((i + 1, raw));
-                var cm = CallTargetRegex().Match(s);
-                if (cm.Success)
-                    callEdges[curFunc].Add(cm.Groups[1].Value);
-            }
-        }
-
-        var logicKeyStrings = StringSafetyGraphAnalyzer.CollectLogicKeyStrings(
-            funcDefs.Values.Select(v => v.Lines.Select(x => x.Line).ToArray()));
-        var reachable = ComputeReachableFunctions(funcDefs.Keys, callEdges);
-        var skeletonDepths = ComputeSkeletonDepths(funcDefs.Keys, callEdges);
-
-        foreach (var (fn, (rel, flines)) in funcDefs)
-        {
-            bool isReach = reachable.Contains(fn);
-            int? depth = skeletonDepths.TryGetValue(fn, out int d) ? d : null;
-            TranslationTier ftier = ClassifyTier(rel, isReach, depth);
-            outFuncs.Add(new ExtractedFunction(fn, rel, isReach, ftier, flines.Count));
-
-            bool splitLarge = flines.Count > 300;
-            var branchStack = new Stack<string>();
-            string? currentBlock = null;
-            string? pendingSif = null;
-
-            foreach (var (lineNo, raw) in flines)
-            {
-                string s = raw.Trim();
-                if (string.IsNullOrEmpty(s) || s.StartsWith(';')) continue;
-
-                if (s.StartsWith("SIF ", StringComparison.OrdinalIgnoreCase))
-                {
-                    pendingSif = s;
-                    continue;
-                }
-
-                if (UpdateBranchStack(s, branchStack, splitLarge, ref currentBlock))
-                {
-                    pendingSif = null;
-                    continue;
-                }
-
-                var pm = PrintCmdRegex().Match(s);
-                if (!pm.Success)
-                {
-                    pendingSif = null;
-                    continue;
-                }
-
-                string cmd = pm.Groups[1].Value.ToUpperInvariant();
-                string payload;
-                int spanStart;
-                int spanEnd;
-                if (cmd.StartsWith("PRINTBUTTON", StringComparison.Ordinal) || cmd is "HTML_PRINT" or "HTML_PRINT_ISLAND")
-                {
-                    var arg = EraLineSpanScanner.ExtractFirstArgument(raw, cmd);
-                    if (arg is { IsQuoted: true })
-                    {
-                        payload = arg.Content;
-                        spanStart = arg.ContentSpan.Start;
-                        spanEnd = arg.ContentSpan.End;
-                    }
-                    else
-                    {
-                        payload = string.Empty;
-                        spanStart = 0;
-                        spanEnd = 0;
-                    }
-                }
-                else
-                {
-                    (payload, spanStart, spanEnd) = EraLineSpanScanner.ExtractPayloadAfterKeyword(raw, cmd);
-                }
-
-                var branchItems = pendingSif != null
-                    ? branchStack.Reverse().Append(pendingSif)
-                    : branchStack.Reverse();
-                var branchPath = BuildCollapsedBranchPath(branchItems);
-                pendingSif = null;
-
-                AddErbItemIfTranslatable(
-                    outItems,
-                    payload,
-                    ftier,
-                    rel,
-                    fn,
-                    lineNo,
-                    spanStart,
-                    spanEnd,
-                    cmd,
-                    branchPath,
-                    splitLarge ? currentBlock : null,
-                    logicKeyStrings);
-            }
-        }
-    }
-
-    private static bool UpdateBranchStack(string s, Stack<string> stack, bool trackTopBlock, ref string? currentBlock)
-    {
-        if (s.StartsWith("IF ", StringComparison.OrdinalIgnoreCase))
-        {
-            stack.Push(s);
-            if (trackTopBlock && stack.Count == 1) currentBlock = s;
-            return true;
-        }
-        if (s.StartsWith("ELSEIF ", StringComparison.OrdinalIgnoreCase) || s.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
-        {
-            if (stack.Count > 0) stack.Pop();
-            stack.Push(s);
-            if (trackTopBlock && stack.Count == 1) currentBlock = s;
-            return true;
-        }
-        if (s.Equals("ENDIF", StringComparison.OrdinalIgnoreCase))
-        {
-            if (stack.Count > 0) stack.Pop();
-            if (trackTopBlock && stack.Count == 0) currentBlock = null;
-            return true;
-        }
-        if (s.StartsWith("SELECTCASE ", StringComparison.OrdinalIgnoreCase))
-        {
-            stack.Push(s);
-            return true;
-        }
-        if (s.StartsWith("CASE ", StringComparison.OrdinalIgnoreCase) || s.Equals("CASEELSE", StringComparison.OrdinalIgnoreCase))
-        {
-            if (stack.Count > 0 && (stack.Peek().StartsWith("CASE ", StringComparison.OrdinalIgnoreCase) || stack.Peek().Equals("CASEELSE", StringComparison.OrdinalIgnoreCase)))
-                stack.Pop();
-            stack.Push(s);
-            if (trackTopBlock) currentBlock = s;
-            return true;
-        }
-        if (s.Equals("ENDSELECT", StringComparison.OrdinalIgnoreCase))
-        {
-            while (stack.Count > 0)
-            {
-                string top = stack.Pop();
-                if (top.StartsWith("SELECTCASE ", StringComparison.OrdinalIgnoreCase)) break;
-            }
-            if (trackTopBlock && stack.Count == 0) currentBlock = null;
-            return true;
-        }
-        return false;
-    }
-
-    private static void ExtractErhHeaderConstants(
-        string gameDirectory,
-        string erbRoot,
-        List<ExtractedItem> outItems)
-    {
-        var erbFiles = Directory.EnumerateFiles(erbRoot, "*.erb", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive });
-        var logicKeyStrings = StringSafetyGraphAnalyzer.CollectLogicKeyStrings(erbFiles.Select(EraTextUtils.ReadGameLines));
-
-        foreach (string file in Directory.EnumerateFiles(erbRoot, "*.erh", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive }))
-        {
-            string rel = Path.GetRelativePath(gameDirectory, file).Replace('\\', '/');
-            string[] lines = EraTextUtils.ReadGameLines(file);
-            for (int i = 0; i < lines.Length; i++)
-            {
-                string raw = lines[i];
-                var defMatch = ErhDefineStringRegex().Match(raw);
-                if (defMatch.Success)
-                {
-                    Group valGroup = defMatch.Groups[2];
-                    AddErbItemIfTranslatable(
-                        outItems,
-                        valGroup.Value,
-                        TranslationTier.L1_CoreSkeleton,
-                        rel,
-                        "__ERH__",
-                        i + 1,
-                        valGroup.Index,
-                        valGroup.Index + valGroup.Length,
-                        "ERH_DEFINE",
-                        Array.Empty<string>(),
-                        null,
-                        logicKeyStrings);
-                    continue;
-                }
-
-                var dimsMatch = ErhDimsHeaderRegex().Match(raw);
-                if (!dimsMatch.Success)
-                    continue;
-
-                int eqIdx = FindCharOutsideQuotes(raw, '=');
-                if (eqIdx < 0)
-                    continue;
-
-                foreach (var (val, spanStart, spanEnd) in ScanQuotedLiteralsAfter(raw, eqIdx + 1))
-                {
-                    AddErbItemIfTranslatable(
-                        outItems,
-                        val,
-                        TranslationTier.L1_CoreSkeleton,
-                        rel,
-                        "__ERH__",
-                        i + 1,
-                        spanStart,
-                        spanEnd,
-                        "ERH_DIMS",
-                        Array.Empty<string>(),
-                        null,
-                        logicKeyStrings);
-                }
-            }
-        }
-    }
-
-    private static int FindCharOutsideQuotes(string line, char target)
-    {
-        bool inQuotes = false;
-        for (int i = 0; i < line.Length; i++)
-        {
-            char c = line[i];
-            if (c == '\\' && inQuotes && i + 1 < line.Length)
-            {
-                i++;
-                continue;
-            }
-            if (c == '"')
-            {
-                inQuotes = !inQuotes;
-                continue;
-            }
-            if (!inQuotes && c == ';')
-                return -1;
-            if (!inQuotes && c == target)
-                return i;
-        }
-        return -1;
-    }
-
-    private static List<(string Value, int SpanStart, int SpanEnd)> ScanQuotedLiteralsAfter(string line, int startIdx)
-    {
-        var results = new List<(string, int, int)>();
-        bool inQuotes = false;
-        int contentStart = -1;
-
-        for (int i = startIdx; i < line.Length; i++)
-        {
-            char c = line[i];
-            if (c == '\\' && inQuotes && i + 1 < line.Length)
-            {
-                i++;
-                continue;
-            }
-            if (c == '"')
-            {
-                if (!inQuotes)
-                {
-                    inQuotes = true;
-                    contentStart = i + 1;
-                }
-                else
-                {
-                    inQuotes = false;
-                    if (contentStart >= 0 && i >= contentStart)
-                    {
-                        results.Add((line[contentStart..i], contentStart, i));
-                    }
-                    contentStart = -1;
-                }
-                continue;
-            }
-            if (!inQuotes && c == ';')
-                break;
-        }
-        return results;
-    }
+    public static Dictionary<string, int> ComputeSkeletonDepths(
+        IEnumerable<string> allFuncs,
+        Dictionary<string, HashSet<string>> callEdges,
+        Dictionary<string, HashSet<string>>? dynamicCallPrefixes = null,
+        int maxDepth = EraTextUtils.CoreSkeletonMaxDepth,
+        int maxDynamicFanout = CallGraphAnalyzer.MaxDynamicFanoutForSkeleton) =>
+        CallGraphAnalyzer.ComputeSkeletonDepths(allFuncs, callEdges, dynamicCallPrefixes, maxDepth, maxDynamicFanout);
 
     public static IReadOnlyList<string> BuildCollapsedBranchPath(IEnumerable<string> activeBranchStack) =>
         EraTextUtils.BuildCollapsedBranchPath(activeBranchStack);
