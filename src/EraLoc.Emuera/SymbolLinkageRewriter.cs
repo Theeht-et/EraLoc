@@ -373,7 +373,7 @@ internal static partial class SymbolLinkageRewriter
             ? new Regex($@"\bGETNUM\s*\(\s*({varAlternation})\s*,\s*(?!"")([^)\r\n]+)\)", RegexOptions.IgnoreCase | RegexOptions.Compiled)
             : null;
         Regex? colonRegex = varNamesSorted.Length > 0
-            ? new Regex($@"(?<![A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff])({varAlternation})\s*:(\s*(?:[^:\s(),+\-*/=<>!&|""'@%{{}}]+?\s*:\s*)?)([^\s:(),+\-*/=<>!&|""'\[\]{{}}%\\]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)
+            ? new Regex($@"(?<![A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff])({varAlternation})\s*:(\s*(?:(?:[A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff]*\((?:[^()\r\n]+|(?<o>\()|(?<-o>\)))+(?(o)(?!))\)|[^:\s(),+\-*/=<>!&|""'@%{{}}]+?)\s*:\s*)?)([^\s:(),+\-*/=<>!&|""'\[\]{{}}%\\]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)
             : null;
 
         foreach (string file in EnumerateErbAndErh(outErb))
@@ -426,26 +426,29 @@ internal static partial class SymbolLinkageRewriter
                     }, includeInterpolations: true, transformQuotedExpressionsToo: true);
                 }
 
-                // 2) 将 VAR:key / VAR:target:key 转为数字编号（含 PRINTFORM 中的 {...} / %...% / \@...\@ 表达式）
+                // 2) 将 VAR:key / VAR:target:key 转为数字编号（含 PRINTFORM 中的 {...} / %...% / \@...\@ 表达式及嵌套下标）
                 if (colonRegex is not null)
                 {
-                    updated = RewriteCodeSegments(updated, codeSeg =>
+                    string ReplaceColons(string seg)
                     {
-                        return colonRegex.Replace(codeSeg, m =>
+                        return colonRegex.Replace(seg, m =>
                         {
                             string vn = m.Groups[1].Value;
                             string mid = m.Groups[2].Value;
                             string key = m.Groups[3].Value;
-                            if (int.TryParse(key, out _))
-                                return m.Value;
-                            if (allVars.TryGetValue(vn, out var dict) && dict.TryGetValue(key, out int idx))
+                            string newMid = string.IsNullOrEmpty(mid) ? mid : ReplaceColons(mid);
+                            if (!int.TryParse(key, out _) &&
+                                allVars.TryGetValue(vn, out var dict) &&
+                                dict.TryGetValue(key, out int idx))
                             {
                                 totalSubscripts++;
-                                return $"{vn}:{mid}{idx}";
+                                return $"{vn}:{newMid}{idx}";
                             }
-                            return m.Value;
+                            return newMid == mid ? m.Value : $"{vn}:{newMid}{key}";
                         });
-                    }, includeInterpolations: true);
+                    }
+
+                    updated = RewriteCodeSegments(updated, ReplaceColons, includeInterpolations: true);
                 }
 
                 // 3) 同步 *NAME / CSTR / NAME / CALLNAME 逻辑比对及赋值字面量
@@ -565,9 +568,11 @@ internal static partial class SymbolLinkageRewriter
             if (transformQuotedExpressionsToo)
                 return transform(code) + comment;
 
-            var sb = new StringBuilder(line.Length);
+            var masked = new StringBuilder(code.Length);
+            var quoteTokens = new List<string>();
             int pos = 0;
             bool inQuotes = false;
+            bool isInterpolatedQuote = false;
             for (int i = 0; i < code.Length; i++)
             {
                 char ch = code[i];
@@ -581,30 +586,60 @@ internal static partial class SymbolLinkageRewriter
                     if (!inQuotes)
                     {
                         if (i > pos)
-                            sb.Append(transform(code[pos..i]));
+                            masked.Append(code[pos..i]);
                         pos = i;
                         inQuotes = true;
+                        isInterpolatedQuote = i > 0 && code[i - 1] == '@';
                     }
                     else
                     {
-                        sb.Append(code[pos..(i + 1)]);
+                        string quoted = code[pos..(i + 1)];
+                        string processedQuote = includeInterpolations && isInterpolatedQuote
+                            ? TransformInterpolations(quoted, transform)
+                            : quoted;
+                        int tokenId = quoteTokens.Count;
+                        quoteTokens.Add(processedQuote);
+                        masked.Append('\uE000').Append(tokenId).Append('\uE001');
                         pos = i + 1;
                         inQuotes = false;
+                        isInterpolatedQuote = false;
                     }
                 }
             }
             if (pos < code.Length)
             {
-                sb.Append(inQuotes ? code[pos..] : transform(code[pos..]));
+                if (inQuotes)
+                {
+                    int tokenId = quoteTokens.Count;
+                    quoteTokens.Add(code[pos..]);
+                    masked.Append('\uE000').Append(tokenId).Append('\uE001');
+                }
+                else
+                {
+                    masked.Append(code[pos..]);
+                }
             }
-            sb.Append(comment);
-            return sb.ToString();
+
+            string transformed = transform(masked.ToString());
+            if (quoteTokens.Count > 0)
+            {
+                for (int t = 0; t < quoteTokens.Count; t++)
+                {
+                    transformed = transformed.Replace($"\uE000{t}\uE001", quoteTokens[t], StringComparison.Ordinal);
+                }
+            }
+            return transformed + comment;
         }
 
         if (!includeInterpolations)
             return line;
 
         // PRINT* / PRINTFORM* 行：只改写 %...%、{...} 与 \@...\@ 表达式插值块内部
+        return TransformInterpolations(line, transform);
+    }
+
+    private static string TransformInterpolations(string line, Func<string, string> transform)
+    {
         var printSb = new StringBuilder(line.Length);
         int idx = 0;
         while (idx < line.Length)
@@ -621,7 +656,8 @@ internal static partial class SymbolLinkageRewriter
                     if (qMark >= 0)
                     {
                         string cond = transform(inner[..qMark]);
-                        printSb.Append("\\@").Append(cond).Append(inner[qMark..]).Append("\\@");
+                        string branches = TransformInterpolations(inner[qMark..], transform);
+                        printSb.Append("\\@").Append(cond).Append(branches).Append("\\@");
                     }
                     else
                     {
