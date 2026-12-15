@@ -754,20 +754,20 @@ public sealed class AstAndStoreTests
             var wbReport = new SourceWriteBack().ApplyToDirectory(
                 root,
                 outDir,
-                store.GetWriteBackOccurrences(),
-                new WriteBackOptions(CsvMode: CsvWriteBackMode.AliasSidecar));
+                store.GetWriteBackOccurrences());
 
             Assert.Equal(0, wbReport.SkippedOccurrences);
-            Assert.Equal(1, wbReport.GeneratedAliasFiles);
+            Assert.Empty(Directory.EnumerateFiles(Path.Combine(outDir, "CSV"), "*.als", SearchOption.AllDirectories));
 
-            // Core identifier tables are localized with .als sidecars keeping Japanese keys so TALENT:処女 never breaks
+            // Core identifier tables are localized and ERB TALENT:処女 is lowered to TALENT:0
             Assert.Contains("0,处女", File.ReadAllText(Path.Combine(outDir, "CSV", "Talent.csv")));
-            Assert.Contains("0,処女", File.ReadAllText(Path.Combine(outDir, "CSV", "Talent.als")));
             Assert.Contains("タイトル,测试游戏", File.ReadAllText(Path.Combine(outDir, "CSV", "GameBase.csv")));
             Assert.Contains("名前,博丽灵梦", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara0.csv")));
             Assert.Contains("呼び名,灵梦", File.ReadAllText(Path.Combine(outDir, "CSV", "Chara0.csv")));
             Assert.Contains("0,第一条字符串", File.ReadAllText(Path.Combine(outDir, "CSV", "Str.csv")));
-            Assert.Contains("标题：%TALENTNAME:0%", File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB")));
+            string patchedMain = File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB"));
+            Assert.Contains("标题：%TALENTNAME:0%", patchedMain);
+            Assert.Contains("IF TALENT:0", patchedMain);
 
             var verifyReport = new EmueraVerifier().Verify(outDir);
             Assert.True(verifyReport.Success);
