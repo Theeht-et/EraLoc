@@ -111,10 +111,21 @@ public sealed partial class AstExtractor
         var outItems = new List<ExtractedItem>();
         ExtractionDiagnostics? lastDiagnostics = null;
 
+        HashSet<string>? lockedCstrSlots = null;
+        if (Directory.Exists(erbRoot))
+        {
+            var erbScanFiles = Directory.EnumerateFiles(
+                erbRoot,
+                "*.erb",
+                new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive });
+            lockedCstrSlots = StringSafetyGraphAnalyzer.CollectLockedCstrSlots(
+                erbScanFiles.Select(EraTextUtils.ReadGameLines));
+        }
+
         var csvItems = new List<ExtractedItem>();
         if (Directory.Exists(csvRoot))
         {
-            CsvExtractor.ExtractCsvEntries(gameDirectory, csvRoot, csvItems);
+            CsvExtractor.ExtractCsvEntries(gameDirectory, csvRoot, csvItems, lockedCstrSlots);
         }
         var csvIdentifierTables = SafeCallAnalyzer.BuildCoreCsvIdentifierTables(csvItems);
         if (Directory.Exists(erbRoot))
