@@ -23,6 +23,16 @@ public sealed class AstAndStoreTests
     }
 
     [Fact]
+    public void IsNoiseOrAsciiArt_FiltersPureInterpolationCodeLines_ButKeepsQuotedOrMixedText()
+    {
+        Assert.True(AstExtractor.IsNoiseOrAsciiArt("%テキスト:LOCAL%"));
+        Assert.True(AstExtractor.IsNoiseOrAsciiArt("{総量}/{CALC_ANUS_SIZE(ARG:0)}ml"));
+        Assert.True(AstExtractor.IsNoiseOrAsciiArt("%ITEMNAME:商品ID, 18, LEFT%"));
+        Assert.False(AstExtractor.IsNoiseOrAsciiArt(@"%""（空きスロット）"", 18, LEFT%"));
+        Assert.False(AstExtractor.IsNoiseOrAsciiArt("%CALLNAME:TARGET%の体力"));
+    }
+
+    [Fact]
     public void ExtractPlaceholderSignature_PreservesOrderIndependentMatch()
     {
         string sig1 = AstExtractor.ExtractPlaceholderSignature("%CALLNAME:TARGET%的体力为{BASE:0}");
