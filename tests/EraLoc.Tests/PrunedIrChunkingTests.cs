@@ -233,12 +233,16 @@ public sealed class PrunedIrChunkingTests
             Assert.Equal(3, erbPayload!.ItemCount);
             var erbBatch = store.GetIrBatch(erbPayload.BatchId)!;
 
-            // 验证所有 ID 均为 2 位数字+字母混杂短 ID（1 个数字 + 1 个大写字母）
+            // 验证所有 ID 均为 3 位批次前缀 + '.' + 2 位数字+字母混杂短 ID（如 7A3.9F）
+            string expectedPrefix = erbPayload.BatchId[2..5].ToUpperInvariant();
             foreach (string id in erbBatch.Items.Keys)
             {
-                Assert.Equal(2, id.Length);
-                Assert.True(id.Count(char.IsDigit) == 1 && id.Count(c => c is >= 'A' and <= 'Z') == 1,
-                    $"Expected 2-char digit+letter ID, got '{id}'");
+                string[] parts = id.Split('.');
+                Assert.Equal(2, parts.Length);
+                Assert.Equal(expectedPrefix, parts[0]);
+                Assert.Equal(2, parts[1].Length);
+                Assert.True(parts[1].Count(char.IsDigit) == 1 && parts[1].Count(c => c is >= 'A' and <= 'Z') == 1,
+                    $"Expected 2-char digit+letter suffix ID, got '{id}'");
                 Assert.Contains($"[{id}]", erbPayload.IrPrompt);
             }
 
@@ -433,6 +437,63 @@ public sealed class PrunedIrChunkingTests
             }
 
             Assert.Equal(12, allHashes.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CommitIr_RejectsMismatchedBatchShortIds_WithZeroWrites()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_ir_mismatch_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB");
+        string dbPath = Path.Combine(root, "eraloc.db");
+        Directory.CreateDirectory(erbDir);
+
+        File.WriteAllText(Path.Combine(erbDir, "A.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL テストA1
+            PRINTL テストA2
+            CALL FUNC_B
+            QUIT
+
+            @FUNC_B
+            PRINTL テストB1
+            PRINTL テストB2
+            RETURN
+            """);
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using var store = new SqliteStore(dbPath);
+            store.SaveExtraction(bundle);
+
+            var proto = new PrunedIrProtocol();
+            var payloadA = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, maxChars: 20, maxEntries: 2, csvFirst: false);
+            var payloadB = proto.BuildNextIr(store, TranslationTier.L1_CoreSkeleton, maxChars: 20, maxEntries: 2, csvFirst: false);
+            Assert.NotNull(payloadA);
+            Assert.NotNull(payloadB);
+            Assert.NotEqual(payloadA!.BatchId, payloadB!.BatchId);
+
+            var batchA = store.GetIrBatch(payloadA.BatchId)!;
+            var batchB = store.GetIrBatch(payloadB.BatchId)!;
+
+            var wrongDict = batchA.Items.ToDictionary(kv => kv.Key, kv => "错位译文");
+            var mismatchedCommit = proto.CommitIr(store, payloadB.BatchId, JsonSerializer.Serialize(wrongDict));
+
+            Assert.False(mismatchedCommit.Ok);
+            Assert.Equal(0, mismatchedCommit.AcceptedCount);
+            Assert.True(mismatchedCommit.LinterRejectedCount >= batchA.Items.Count);
+            Assert.Contains(mismatchedCommit.LinterRejections, r => r.Reason.Contains("Unknown id", StringComparison.Ordinal));
+
+            // 确认 batchB 条目未被污染，仍可正常用自身 ID 提交
+            var correctDict = batchB.Items.ToDictionary(kv => kv.Key, kv => "正确译文B");
+            var validCommit = proto.CommitIr(store, payloadB.BatchId, JsonSerializer.Serialize(correctDict));
+            Assert.True(validCommit.Ok);
+            Assert.Equal(batchB.Items.Count, validCommit.AcceptedCount);
         }
         finally
         {

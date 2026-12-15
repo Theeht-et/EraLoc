@@ -96,9 +96,9 @@ public sealed partial class PrunedIrProtocol
         (string BatchId, AgentWorkChunk Chunk, IReadOnlyList<IrBatchItem> Items)? leased = null;
         PrunedIrCompiledChunk? compiled = null;
 
-        IReadOnlyList<IrBatchItem> MapChunk(AgentWorkChunk c)
+        IReadOnlyList<IrBatchItem> MapChunk(AgentWorkChunk c, string batchId)
         {
-            compiled = BuildIrFromChunk(c);
+            compiled = BuildIrFromChunk(c, batchId);
             return compiled.IdMap.Select(kv => new IrBatchItem(
                 ShortId: kv.Key,
                 TextHash: kv.Value.Hash,
@@ -133,7 +133,7 @@ public sealed partial class PrunedIrProtocol
         );
     }
 
-    public PrunedIrCompiledChunk BuildIrFromChunk(AgentWorkChunk chunk)
+    public PrunedIrCompiledChunk BuildIrFromChunk(AgentWorkChunk chunk, string? batchId = null)
     {
         var sb = new StringBuilder();
 
@@ -158,7 +158,8 @@ public sealed partial class PrunedIrProtocol
         string? prevFile = null;
         string? prevFunc = null;
         string? prevBlockLabel = null;
-        var idPool = BuildChunkIdPool(chunk.ChunkId, chunk.Items.Count);
+        string? batchPrefix = ExtractBatchShortPrefix(batchId);
+        var idPool = BuildChunkIdPool(batchId ?? chunk.ChunkId, chunk.Items.Count);
         int nextIdIdx = 0;
         bool inConcat = false;
 
@@ -243,7 +244,8 @@ public sealed partial class PrunedIrProtocol
             }
             else
             {
-                string sid = idPool[nextIdIdx++];
+                string baseSid = idPool[nextIdIdx++];
+                string sid = string.IsNullOrEmpty(batchPrefix) ? baseSid : $"{batchPrefix}.{baseSid}";
                 seenInChunk[item.Hash] = sid;
                 idMap[sid] = new PrunedIrEntryMeta(item.Hash, item.Original, item.CommandKind, itemFile, itemFunc);
 
@@ -510,6 +512,27 @@ public sealed partial class PrunedIrProtocol
     /// 生成确定性、非连续的 2 位数字+字母混杂短 ID（如 2A、B9、Z5），
     /// 避免大模型沿纯数字序列顺延漏行，并与 ERA 脚本中的 [0]/[99] 菜单编号视觉隔离。
     /// </summary>
+    private static string? ExtractBatchShortPrefix(string? batchId)
+    {
+        if (string.IsNullOrWhiteSpace(batchId))
+            return null;
+        string trimmed = batchId.Trim();
+        if (trimmed.StartsWith("b_", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[2..];
+        Span<char> buf = stackalloc char[3];
+        int len = 0;
+        foreach (char ch in trimmed)
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                buf[len++] = char.ToUpperInvariant(ch);
+                if (len == 3)
+                    break;
+            }
+        }
+        return len > 0 ? new string(buf[..len]) : null;
+    }
+
     private static List<string> BuildChunkIdPool(string chunkId, int minCount)
     {
         const string digits = "23456789";
