@@ -615,9 +615,7 @@ internal static partial class SymbolLinkageRewriter
 
             if (allowUnquoted)
             {
-                int commentIdx = FindCommentIndexOutsideQuotes(result);
-                string code = commentIdx >= 0 ? result[..commentIdx] : result;
-                string comment = commentIdx >= 0 ? result[commentIdx..] : string.Empty;
+                var (code, comment) = EraLineSpanScanner.SplitCodeAndComment(result);
                 int eqIdx = code.IndexOf('=');
                 if (eqIdx > 0)
                 {
@@ -873,9 +871,7 @@ internal static partial class SymbolLinkageRewriter
         bool isPrintLine = IsPrintCommandLine(trimmed);
         if (!isPrintLine)
         {
-            int commentIdx = FindCommentIndexOutsideQuotes(line);
-            string code = commentIdx >= 0 ? line[..commentIdx] : line;
-            string comment = commentIdx >= 0 ? line[commentIdx..] : string.Empty;
+            var (code, comment) = EraLineSpanScanner.SplitCodeAndComment(line);
 
             if (transformQuotedExpressionsToo)
                 return transform(code) + comment;
@@ -1041,24 +1037,6 @@ internal static partial class SymbolLinkageRewriter
                trimmed.StartsWith("DEBUGPRINT", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static int FindCommentIndexOutsideQuotes(string line)
-    {
-        bool inQuotes = false;
-        for (int i = 0; i < line.Length; i++)
-        {
-            char c = line[i];
-            if (c == '\\' && i + 1 < line.Length)
-            {
-                i++;
-                continue;
-            }
-            if (c == '"')
-                inQuotes = !inQuotes;
-            else if (c == ';' && !inQuotes)
-                return i;
-        }
-        return -1;
-    }
 
     private static Dictionary<int, string> ReadCsvIndexToName(
         string filePath,
@@ -1090,13 +1068,7 @@ internal static partial class SymbolLinkageRewriter
         return map;
     }
 
-    private static bool IsCharaFile(string path)
-    {
-        string stem = Path.GetFileNameWithoutExtension(path);
-        string norm = path.Replace('\\', '/');
-        return stem.StartsWith("CHARA", StringComparison.OrdinalIgnoreCase) ||
-               norm.Contains("/Chara/", StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsCharaFile(string path) => EraTextUtils.IsCharaCsvPath(path);
 
     private static IEnumerable<string> EnumerateErbAndErh(string erbDir)
     {

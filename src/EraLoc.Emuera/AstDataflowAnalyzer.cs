@@ -402,7 +402,7 @@ internal static class AstDataflowAnalyzer
             while (end > start && char.IsWhiteSpace(rawLine[end - 1]))
                 end--;
             // Strip inline comment if present
-            string stripped = EraSafetyRules.StripInlineComment(rawLine[start..end]).TrimEnd();
+            string stripped = EraLineSpanScanner.StripInlineComment(rawLine[start..end]).TrimEnd();
             end = start + stripped.Length;
             if (end > start && string.Equals(rawLine[start..end], s.Str, StringComparison.Ordinal))
                 return [new AstSpanItem(s.Str, start, end, commandKind)];

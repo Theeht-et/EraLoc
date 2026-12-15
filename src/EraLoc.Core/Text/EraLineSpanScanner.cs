@@ -288,6 +288,17 @@ public static class EraLineSpanScanner
         return commentStart < line.Length ? line[..commentStart] : line;
     }
 
+    public static (string Code, string Comment) SplitCodeAndComment(string line)
+    {
+        if (string.IsNullOrEmpty(line))
+            return (string.Empty, string.Empty);
+
+        int commentStart = FindInlineCommentStart(line, 0);
+        return commentStart < line.Length
+            ? (line[..commentStart], line[commentStart..])
+            : (line, string.Empty);
+    }
+
 
     /// <summary>
     /// 按 CSV 逗号列位置提取指定列的去空白精确区间（避免同行同名列或注释命中 IndexOf 错位）。
