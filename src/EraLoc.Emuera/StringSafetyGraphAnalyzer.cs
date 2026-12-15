@@ -22,6 +22,32 @@ internal static partial class StringSafetyGraphAnalyzer
         @"\b(?:GROUPMATCH|STRFIND|STRCOUNT|FINDELEMENT)\s*\(([^)\r\n]+)\)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex DynamicCstrCallRegex = new(
+        @"\b(?:TRYC?CALLFORM|TRYJUMPFORM|CALLFORM|JUMPFORM|CALLFORMF)\s+[^\r\n]*%CSTR:(?:[^:%]+:)?([^:%]+)%",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static HashSet<string> CollectLockedCstrSlots(IEnumerable<string[]> allFileLines)
+    {
+        var locked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var lines in allFileLines)
+        {
+            foreach (string raw in lines)
+            {
+                string stripped = EraLineSpanScanner.StripInlineComment(raw).Trim();
+                if (string.IsNullOrEmpty(stripped))
+                    continue;
+
+                foreach (Match m in DynamicCstrCallRegex.Matches(stripped))
+                {
+                    string slot = m.Groups[1].Value.Trim();
+                    if (!string.IsNullOrEmpty(slot))
+                        locked.Add(slot);
+                }
+            }
+        }
+        return locked;
+    }
+
     public static HashSet<string> CollectLogicKeyStrings(IEnumerable<string[]> allFileLines)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);

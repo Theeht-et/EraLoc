@@ -153,8 +153,10 @@ public sealed record WriteBackReport(
     IReadOnlyList<string> Warnings,
     IReadOnlyList<WriteBackSkippedItem>? SkippedItems = null,
     int PreservedCsvOccurrences = 0,
-    int GeneratedAliasFiles = 0,
-    int GeneratedAliasEntries = 0
+    int LoweredCharaRows = 0,
+    int LoweredErbSubscripts = 0,
+    int LoweredGetnumCalls = 0,
+    int SyncedLogicComparisons = 0
 );
 
 public sealed record EmueraDiagnosticItem(

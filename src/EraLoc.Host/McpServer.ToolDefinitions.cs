@@ -111,7 +111,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_apply",
-            description = "Write translated entries back to a new output directory using exact UTF-8 spans. Core identifier CSVs (Abl/Talent/Train/Item/etc.) are always translated with .als sidecar alias files keeping Japanese keys for emuera.em compatibility.",
+            description = "Write translated entries back to a new output directory using exact UTF-8 spans with zero-.als numeric-lowered linkage (lowering CSV/ERB subscripts and GETNUM to numeric indices while syncing *NAME/CSTR logic comparisons).",
             inputSchema = new
             {
                 type = "object",
