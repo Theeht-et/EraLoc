@@ -244,6 +244,8 @@ public static class EraTestEngine
         string? unimplementedSample = null;
         string? runtimeExceptionMessage = null;
         List<string>? unimplementedFuncs = null;
+        var failedExplorePaths = new List<IReadOnlyList<string>>();
+        var currentExploreInputs = new List<string>();
         try
         {
             using var session = new HeadlessRuntimeSession();
@@ -335,17 +337,22 @@ public static class EraTestEngine
                         foreach (string btnVal in topButtons)
                         {
                             session.RestoreSnapshot(snap);
+                            currentExploreInputs.Clear();
                             var cur = session.BeginTitle();
                             string nextVal = btnVal;
                             for (int s = 0; s < autoExploreSteps && cur.IsWaitingForInput; s++)
                             {
+                                currentExploreInputs.Add(nextVal);
                                 cur = long.TryParse(nextVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out long n)
                                     ? session.SendInteger(n)
                                     : session.SendString(nextVal);
                                 exploreStepsExecuted++;
 
+                                bool stepHitUnimplemented = false;
                                 foreach (string err in cur.Errors)
                                 {
+                                    if (IsUnimplementedError(err))
+                                        stepHitUnimplemented = true;
                                     issues.Add(new EraTestIssue(
                                         Stage: "runtime",
                                         Severity: "error",
@@ -356,11 +363,14 @@ public static class EraTestEngine
                                         Message: err));
                                     rtIssueCount++;
                                 }
+                                if (stepHitUnimplemented)
+                                    failedExplorePaths.Add(currentExploreInputs.ToArray());
 
                                 nextVal = cur.Buttons.FirstOrDefault(b => !string.IsNullOrWhiteSpace(b.Value))?.Value
                                     ?? ExtractBracketButtonChoices(cur.OutputLines).FirstOrDefault()
                                     ?? "0";
                             }
+                            currentExploreInputs.Clear();
                         }
                     }
                     finally
@@ -430,6 +440,10 @@ public static class EraTestEngine
                 checkBaselineUnimplemented = true;
                 unimplementedSample = ex.Message;
                 runtimeExceptionMessage = ex.Message;
+                if (currentExploreInputs.Count > 0)
+                    failedExplorePaths.Add(currentExploreInputs.ToArray());
+                if (unimplementedFuncs is not { Count: > 0 } && profile != EraTestProfile.Fast && dbTargets is { TranslatedFunctions.Count: > 0 })
+                    unimplementedFuncs = dbTargets.TranslatedFunctions.ToList();
             }
             else
             {
@@ -441,7 +455,7 @@ public static class EraTestEngine
 
         if (checkBaselineUnimplemented)
         {
-            bool baselineHitsUnimplemented = BaselineAlsoHitsUnimplemented(baselineDir!, unimplementedFuncs);
+            bool baselineHitsUnimplemented = BaselineAlsoHitsUnimplemented(baselineDir!, unimplementedFuncs, failedExplorePaths);
             rtSw.Stop();
             if (baselineHitsUnimplemented)
             {
@@ -550,7 +564,10 @@ public static class EraTestEngine
     private static bool IsUnimplementedError(string? message) =>
         !string.IsNullOrEmpty(message) && message.Contains("未実装", StringComparison.Ordinal);
 
-    private static bool BaselineAlsoHitsUnimplemented(string baselineDir, IReadOnlyList<string>? targetFunctions = null)
+    private static bool BaselineAlsoHitsUnimplemented(
+        string baselineDir,
+        IReadOnlyList<string>? targetFunctions = null,
+        IReadOnlyList<IReadOnlyList<string>>? explorePaths = null)
     {
         try
         {
@@ -562,6 +579,36 @@ public static class EraTestEngine
             var step = baseSession.BeginTitle();
             if (step.Errors.Any(IsUnimplementedError))
                 return true;
+
+            if (explorePaths is { Count: > 0 })
+            {
+                byte[] baseSnap = baseSession.CaptureSnapshot();
+                try
+                {
+                    foreach (var path in explorePaths)
+                    {
+                        baseSession.RestoreSnapshot(baseSnap);
+                        var cur = baseSession.BeginTitle();
+                        if (cur.Errors.Any(IsUnimplementedError))
+                            return true;
+
+                        foreach (string input in path)
+                        {
+                            if (!cur.IsWaitingForInput)
+                                break;
+                            cur = long.TryParse(input, NumberStyles.Integer, CultureInfo.InvariantCulture, out long n)
+                                ? baseSession.SendInteger(n)
+                                : baseSession.SendString(input);
+                            if (cur.Errors.Any(IsUnimplementedError))
+                                return true;
+                        }
+                    }
+                }
+                finally
+                {
+                    baseSession.RestoreSnapshot(baseSnap);
+                }
+            }
 
             if (targetFunctions is { Count: > 0 })
             {
