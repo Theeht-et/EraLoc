@@ -1383,4 +1383,74 @@ public sealed class AstAndStoreTests
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
+    [Fact]
+    public void ExportPendingAndImportDirectory_RoundTripsByFilePacks_WithLinterValidation()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_exppend_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB", "SYSTEM");
+        string csvDir = Path.Combine(root, "CSV");
+        string pendingDir = Path.Combine(root, "pending_l1");
+        string dbPath = Path.Combine(root, "eraloc.db");
+        Directory.CreateDirectory(erbDir);
+        Directory.CreateDirectory(csvDir);
+
+        File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,体力\n");
+        File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL 最初のメッセージ
+            PRINTFORML %CALLNAME:MASTER%の体力
+            """);
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using (var store = new SqliteStore(dbPath))
+            {
+                store.SaveExtraction(bundle);
+            }
+
+            // 1. Export pending L1 items grouped by file
+            int expExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--tier", "L1_CoreSkeleton"]);
+            Assert.Equal(0, expExit);
+
+            string csvPackPath = Path.Combine(pendingDir, "CSV", "Abl.csv.json");
+            string erbPackPath = Path.Combine(pendingDir, "ERB", "SYSTEM", "MAIN.ERB.json");
+            Assert.True(File.Exists(csvPackPath));
+            Assert.True(File.Exists(erbPackPath));
+
+            // 2. Fill CSV pack + 1 of 2 ERB items (leave the other empty)
+            var csvJson = JsonNode.Parse(File.ReadAllText(csvPackPath))!;
+            csvJson["items"]![0]!["translation"] = "体力值";
+            File.WriteAllText(csvPackPath, csvJson.ToJsonString());
+
+            var erbJson = JsonNode.Parse(File.ReadAllText(erbPackPath))!;
+            erbJson["items"]![0]!["translation"] = "第一条消息";
+            // items[1] left as "" to verify skippedEmptyCount behavior
+            File.WriteAllText(erbPackPath, erbJson.ToJsonString());
+
+            int impExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
+            Assert.Equal(0, impExit);
+
+            // 3. Corrupt placeholder in remaining item and verify strict import rejects it
+            erbJson["items"]![1]!["translation"] = "缺少占位符";
+            File.WriteAllText(erbPackPath, erbJson.ToJsonString());
+            int badImpExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
+            Assert.Equal(2, badImpExit);
+
+            // 4. Fix placeholder and re-import directory cleanly
+            erbJson["items"]![1]!["translation"] = "%CALLNAME:MASTER%的体力";
+            File.WriteAllText(erbPackPath, erbJson.ToJsonString());
+            int okImpExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
+            Assert.Equal(0, okImpExit);
+
+            using var verifyStore = new SqliteStore(dbPath);
+            var stats = verifyStore.GetStats();
+            Assert.Equal(0, stats.PendingUnique);
+            Assert.Equal(3, stats.DoneUnique);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }
