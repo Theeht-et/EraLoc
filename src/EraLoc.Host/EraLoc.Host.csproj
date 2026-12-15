@@ -13,4 +13,11 @@
   <ItemGroup>
     <EmbeddedResource Include="Assets\builtin_glossary.tsv" LogicalName="EraLoc.Host.Assets.builtin_glossary.tsv" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\skills\**\*">
+      <Link>skills\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </Content>
+  </ItemGroup>
 </Project>
