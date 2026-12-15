@@ -221,7 +221,7 @@ public sealed class SourceWriteBack
     }
 
     /// <summary>
-    /// 仅匹配 EraSafetyRules.CoreIdentifierCsvTables 中的系统核心变量下标表（如 Talent/Abl/Flag 等），
+    /// 仅匹配 EraTextUtils.CoreIdentifierCsvTables 中的系统核心变量下标表（如 Talent/Abl/Flag 等），
     /// 排除 CHARA* / STR / GameBase 等纯展示或角色文本 CSV。
     /// </summary>
     private static bool IsCsvIdentifierFile(string relFile)
@@ -231,7 +231,7 @@ public sealed class SourceWriteBack
             return false;
 
         string fileStem = Path.GetFileNameWithoutExtension(norm);
-        return EraSafetyRules.CoreIdentifierCsvTables.Contains(fileStem);
+        return EraTextUtils.IsCoreIdentifierCsvTable(fileStem);
     }
 
     private static int CopyDirectory(string srcDir, string dstDir)

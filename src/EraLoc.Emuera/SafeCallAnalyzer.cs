@@ -1,3 +1,4 @@
+using EraLoc.Core.Text;
 using System.Text.RegularExpressions;
 using EraLoc.Core.Models;
 
@@ -36,7 +37,7 @@ internal static partial class SafeCallAnalyzer
         {
             if (other.ArgIndex == targetArg.ArgIndex) continue;
             string candidateTable = other.Payload.Trim();
-            if (EraSafetyRules.CoreIdentifierCsvTables.Contains(candidateTable) &&
+            if (EraTextUtils.CoreIdentifierCsvTables.Contains(candidateTable) &&
                 csvIdentifierTables.TryGetValue(candidateTable, out var terms) &&
                 terms.Contains(targetArg.Payload))
             {
@@ -48,7 +49,7 @@ internal static partial class SafeCallAnalyzer
         foreach (Match m in TableCueInNameRegex.Matches(callee))
         {
             string tableCue = m.Groups[1].Value;
-            if (EraSafetyRules.CoreIdentifierCsvTables.Contains(tableCue) &&
+            if (EraTextUtils.CoreIdentifierCsvTables.Contains(tableCue) &&
                 csvIdentifierTables.TryGetValue(tableCue, out var terms) &&
                 terms.Contains(targetArg.Payload))
             {
@@ -63,7 +64,7 @@ internal static partial class SafeCallAnalyzer
             foreach (Match m in TableCueInNameRegex.Matches(paramName))
             {
                 string tableCue = m.Groups[1].Value;
-                if (EraSafetyRules.CoreIdentifierCsvTables.Contains(tableCue) &&
+                if (EraTextUtils.CoreIdentifierCsvTables.Contains(tableCue) &&
                     csvIdentifierTables.TryGetValue(tableCue, out var terms) &&
                     terms.Contains(targetArg.Payload))
                 {
@@ -87,7 +88,7 @@ internal static partial class SafeCallAnalyzer
             if (colon <= 0) continue;
 
             string tableName = item.CsvField[..colon];
-            if (!EraSafetyRules.CoreIdentifierCsvTables.Contains(tableName))
+            if (!EraTextUtils.CoreIdentifierCsvTables.Contains(tableName))
                 continue;
 
             if (!tables.TryGetValue(tableName, out var set))

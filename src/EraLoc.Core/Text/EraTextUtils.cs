@@ -163,6 +163,16 @@ public static partial class EraTextUtils
     public static bool IsCoreIdentifierCsvTable(string? tableOrFileStem) =>
         !string.IsNullOrWhiteSpace(tableOrFileStem) && CoreIdentifierCsvTables.Contains(tableOrFileStem.Trim());
 
+    public static bool IsCharaCsvPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        string stem = Path.GetFileNameWithoutExtension(path);
+        string norm = path.Replace('\\', '/');
+        return stem.StartsWith("CHARA", StringComparison.OrdinalIgnoreCase) ||
+               norm.Contains("/Chara/", StringComparison.OrdinalIgnoreCase);
+    }
+
     public const int CoreSkeletonMaxDepth = 2;
 
     public static TranslationTier ClassifyTier(string relFile, bool isReachable, int? skeletonDepth = null)
