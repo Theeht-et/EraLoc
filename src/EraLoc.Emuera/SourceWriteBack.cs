@@ -92,7 +92,9 @@ public sealed class SourceWriteBack
             }
 
             bool isCoreCsv = IsCsvIdentifierFile(fileGroup.Key);
-            var aliasCandidates = isCoreCsv ? new List<(int Index, string Original)>() : null;
+            var aliasCandidates = isCoreCsv && options.CsvMode == CsvWriteBackMode.AliasSidecar
+                ? new List<(int Index, string Original)>()
+                : null;
 
             string rawText = EraTextUtils.ReadGameText(targetPath);
             string lineEnding = rawText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
@@ -182,9 +184,9 @@ public sealed class SourceWriteBack
                     applied++;
                     fileModified = true;
 
-                    if (isCoreCsv && !string.Equals(occ.Original, finalTranslation, StringComparison.Ordinal))
+                    if (aliasCandidates != null && !string.Equals(occ.Original, finalTranslation, StringComparison.Ordinal))
                     {
-                        aliasCandidates!.Add((csvRowIndex, occ.Original));
+                        aliasCandidates.Add((csvRowIndex, occ.Original));
                     }
                 }
 
@@ -208,6 +210,13 @@ public sealed class SourceWriteBack
             }
         }
 
+        SymbolLinkageStats? linkageStats = null;
+        if (options.CsvMode == CsvWriteBackMode.NumericLowered)
+        {
+            linkageStats = SymbolLinkageRewriter.Apply(srcFull, dstFull, warnings);
+            patchedFiles += linkageStats.PatchedFiles;
+        }
+
         return new WriteBackReport(
             OutDir: dstFull,
             CopiedFiles: copiedFiles,
@@ -218,7 +227,11 @@ public sealed class SourceWriteBack
             SkippedItems: skippedItems,
             PreservedCsvOccurrences: preservedCsv,
             GeneratedAliasFiles: generatedAliasFiles,
-            GeneratedAliasEntries: generatedAliasEntries
+            GeneratedAliasEntries: generatedAliasEntries,
+            LoweredCharaRows: linkageStats?.LoweredCharaRows ?? 0,
+            LoweredErbSubscripts: linkageStats?.LoweredErbSubscripts ?? 0,
+            LoweredGetnumCalls: linkageStats?.LoweredGetnumCalls ?? 0,
+            SyncedLogicComparisons: linkageStats?.SyncedLogicComparisons ?? 0
         );
     }
 

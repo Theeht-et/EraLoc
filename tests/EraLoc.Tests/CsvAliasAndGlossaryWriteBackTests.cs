@@ -61,7 +61,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
                 Assert.Equal(4, commitReport.AcceptedCount);
             }
 
-            var applyResult = ApplyWorkflow.Execute(root, outDir, dbPath);
+            var applyResult = ApplyWorkflow.Execute(root, outDir, dbPath, CsvWriteBackMode.AliasSidecar);
 
             Assert.True(applyResult.Ok);
             Assert.Equal(2, applyResult.Report.GeneratedAliasFiles);
@@ -120,7 +120,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
                 Assert.Contains(occs, o => o.Original == "技巧" && o.Translation == "技艺");
             }
 
-            var res = ApplyWorkflow.Execute(root, outDir, dbPath);
+            var res = ApplyWorkflow.Execute(root, outDir, dbPath, CsvWriteBackMode.AliasSidecar);
             Assert.True(res.Ok);
             Assert.Contains("0,技艺", File.ReadAllText(Path.Combine(outDir, "CSV", "Abl.csv")));
             Assert.Contains("0,技巧", File.ReadAllText(Path.Combine(outDir, "CSV", "Abl.als")));
@@ -221,7 +221,7 @@ public sealed class CsvAliasAndGlossaryWriteBackTests
         var trainItem = Assert.Single(store.QueryTexts(relFile: "Train.csv", limit: 10).Items, i => i.Original == "愛撫");
         store.CommitTranslations([new AgentCommitItem(trainItem.TextHash, "爱抚", TextStage.Translated)], strict: true);
 
-        var report = ApplyWorkflow.Execute(root, outDir, scope.DbPath);
+        var report = ApplyWorkflow.Execute(root, outDir, scope.DbPath, CsvWriteBackMode.AliasSidecar);
         Assert.Equal(1, report.Report.GeneratedAliasFiles);
         Assert.Contains("0,爱抚", File.ReadAllText(Path.Combine(outDir, "CSV", "Train.csv")));
         Assert.Contains("0,愛撫", File.ReadAllText(Path.Combine(outDir, "CSV", "Train.als")));
