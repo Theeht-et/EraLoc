@@ -10,6 +10,7 @@
 | **术语统一** | 术语提取 / 查询 / 更新工具 | 先行确认角色名、系统属性译名，保证全局一致性 |
 | **交互式直翻** | `eraloc_next_ir` → `eraloc_commit_ir` | 领取 IR 批次、校验并提交译文（遵守租约超时） |
 | **并发批翻** | `eraloc_auto_translate` | 使用外部兼容 OpenAI API 并发执行 IR 批次翻译 |
+| **无租约文件包** | `eraloc_export_pending` → `eraloc_import` | 导出 v2 按函数分组 JSON 与 `_manifest.json`，批量校验入库（配合 `eraloc_lint` 独立检错） |
 | **写回与测试** | `eraloc_apply` → `eraloc_test` | 写回译文并运行 Lint + 结构 + 无头 Emuera 三阶段测试 |
 
 ## 2. 常见报错处置

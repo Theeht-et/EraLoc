@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using EraLoc.Core.Models;
 using EraLoc.Core.Validation;
@@ -87,10 +88,30 @@ public static class Program
                     dryRun: args.Contains("--dry-run"),
                     filePrefix: GetArg("--file-prefix")),
                 "export" => RunExport(GetArg("--db") ?? "eraloc.db", GetArg("--out") ?? "overlay.json"),
+                "export-pending" => RunExportPendingCli(
+                    GetArg("--db") ?? "eraloc.db",
+                    GetArg("--out") ?? "pending",
+                    GetArg("--tier"),
+                    GetArg("--file-prefix"),
+                    csvOnly: args.Contains("--csv-only") ? true : args.Contains("--erb-only") ? false : null,
+                    singleFile: args.Contains("--single-file"),
+                    clean: args.Contains("--clean")),
                 "apply" => RunApply(
                     GetArg("--game"),
                     GetArg("--db") ?? "eraloc.db",
-                    GetArg("--out")),
+                    GetArg("--out"),
+                    progress: !args.Contains("--no-progress")),
+                "lint" => RunLintCli(
+                    GetArg("--db") ?? "eraloc.db",
+                    GetArg("--game"),
+                    int.TryParse(GetArg("--limit"), out int llim) ? llim : 200,
+                    includeFormat: !args.Contains("--no-format"),
+                    includeGlossary: !args.Contains("--no-glossary")),
+                "import" => RunImportCli(
+                    GetArg("--db") ?? "eraloc.db",
+                    GetArg("--in"),
+                    strict: !args.Contains("--no-strict"),
+                    checkGlossary: !args.Contains("--no-glossary")),
                 "query" => RunQuery(
                     GetArg("--db") ?? "eraloc.db",
                     GetArg("--file"),
@@ -121,7 +142,8 @@ public static class Program
                     int.TryParse(GetArg("--max-funcs"), out int tmf) ? tmf : 0,
                     int.TryParse(GetArg("--auto-explore"), out int tae) ? tae : 2,
                     args.Contains("--preview"),
-                    int.TryParse(GetArg("--max-width"), out int tmw) ? tmw : 0),
+                    int.TryParse(GetArg("--max-width"), out int tmw) ? tmw : 0,
+                    progress: !args.Contains("--no-progress")),
                 "glossary-seed" => RunGlossarySeed(
                     GetArg("--db") ?? "eraloc.db",
                     !args.Contains("--csv-only")),
@@ -321,14 +343,413 @@ public static class Program
     private static int RunApply(
         string? gameDir,
         string dbPath,
-        string? outDir)
+        string? outDir,
+        bool progress = true)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
         if (string.IsNullOrWhiteSpace(outDir)) return Fail("Missing --out <dir>");
 
-        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath);
+        Action<string>? onProgress = progress
+            ? msg => { Console.Error.WriteLine(msg); Console.Error.Flush(); }
+            : null;
+        var result = ApplyWorkflow.Execute(gameDir, outDir, dbPath, onProgress);
         Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
         return result.Ok ? 0 : 2;
+    }
+
+    private static int RunLintCli(
+        string dbPath,
+        string? gameDir,
+        int limit,
+        bool includeFormat,
+        bool includeGlossary)
+    {
+        var (exitCode, payload) = LintCore(dbPath, gameDir, limit, includeFormat, includeGlossary);
+        Console.WriteLine(JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts));
+        return exitCode;
+    }
+
+    internal static (int ExitCode, object Payload) LintCore(
+        string dbPath,
+        string? gameDir,
+        int limit = 200,
+        bool includeFormat = true,
+        bool includeGlossary = true)
+    {
+        int maxPrintCWidth = !string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir)
+            ? EraLoc.Emuera.EmueraConfigReader.ReadFromDirectory(gameDir).PrintCLength ?? TranslationLinter.DefaultMaxPrintCWidth
+            : TranslationLinter.DefaultMaxPrintCWidth;
+
+        using var store = new SqliteStore(dbPath);
+        var report = store.LintTranslations(
+            maxPrintCWidth: maxPrintCWidth,
+            maxIssues: limit,
+            includeFormatChecks: includeFormat,
+            includeGlossaryChecks: includeGlossary);
+        bool ok = report.ErrorCount == 0;
+        return (ok ? 0 : 2, new { ok, dbPath, report });
+    }
+
+    private static int RunExportPendingCli(
+        string dbPath,
+        string outPath,
+        string? tierArg,
+        string? filePrefix,
+        bool? csvOnly,
+        bool singleFile,
+        bool clean = false)
+    {
+        var payload = ExportPendingCore(dbPath, outPath, tierArg, filePrefix, csvOnly, singleFile, clean);
+        Console.WriteLine(JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts));
+        return 0;
+    }
+
+    internal static object ExportPendingCore(
+        string dbPath,
+        string outPath,
+        string? tierArg,
+        string? filePrefix,
+        bool? csvOnly,
+        bool singleFile,
+        bool clean = false)
+    {
+        TranslationTier? tier = string.Equals(tierArg, "all", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : HostWorkflows.ParseOptionalTranslationTier(tierArg, "tier") ?? TranslationTier.L1_CoreSkeleton;
+
+        using var store = new SqliteStore(dbPath);
+        var items = store.GetPendingWorkItems(tier, filePrefix, csvOnly);
+
+        int fileCount = 0;
+        if (singleFile)
+        {
+            string fullOut = Path.GetFullPath(outPath);
+            string? dir = Path.GetDirectoryName(fullOut);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+            var glossary = store.GetGlossaryHintsForItems(items, maxHints: 100);
+            File.WriteAllText(fullOut, FormatPendingPackV2(
+                relFile: null,
+                tierName: tier?.ToString() ?? "All",
+                items: items,
+                glossary: glossary,
+                includeRelFilePerFunc: true));
+            fileCount = 1;
+        }
+        string? manifestPath = null;
+        if (!singleFile)
+        {
+            string outRoot = Path.GetFullPath(outPath);
+            if (clean && Directory.Exists(outRoot))
+            {
+                foreach (string staleJson in Directory.EnumerateFiles(outRoot, "*.json", SearchOption.AllDirectories))
+                {
+                    File.Delete(staleJson);
+                }
+                foreach (string subDir in Directory.EnumerateDirectories(outRoot, "*", SearchOption.AllDirectories)
+                             .OrderByDescending(d => d.Length))
+                {
+                    if (!Directory.EnumerateFileSystemEntries(subDir).Any())
+                        Directory.Delete(subDir, recursive: false);
+                }
+            }
+
+            Directory.CreateDirectory(outRoot);
+            var manifestFiles = new List<object>();
+            foreach (var group in items.GroupBy(i => i.RelFile, StringComparer.OrdinalIgnoreCase)
+                         .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                var groupList = group.ToList();
+                string relKey = group.Key ?? "unknown";
+                string relJson = relKey.Replace('\\', '/').TrimStart('/') + ".json";
+                string relOut = relJson.Replace('/', Path.DirectorySeparatorChar);
+                string targetFile = Path.Combine(outRoot, relOut);
+                string? targetDir = Path.GetDirectoryName(targetFile);
+                if (!string.IsNullOrWhiteSpace(targetDir)) Directory.CreateDirectory(targetDir);
+
+                var glossary = store.GetGlossaryHintsForItems(groupList, maxHints: 40);
+                File.WriteAllText(targetFile, FormatPendingPackV2(
+                    relFile: group.Key,
+                    tierName: tier?.ToString() ?? "All",
+                    items: groupList,
+                    glossary: glossary,
+                    includeRelFilePerFunc: false));
+                manifestFiles.Add(new
+                {
+                    file = relJson,
+                    relFile = group.Key,
+                    itemCount = groupList.Count
+                });
+                fileCount++;
+            }
+
+            manifestPath = Path.Combine(outRoot, "_manifest.json");
+            var manifest = new
+            {
+                schemaVersion = 1,
+                format = "eraloc-pending-manifest",
+                tier = tier?.ToString() ?? "All",
+                fileCount,
+                totalItems = items.Count,
+                files = manifestFiles
+            };
+            File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, AgentTranslationDefaults.JsonOpts));
+        }
+
+        return new
+        {
+            ok = true,
+            dbPath,
+            outPath,
+            tier = tier?.ToString() ?? "All",
+            singleFile,
+            clean,
+            fileCount,
+            itemCount = items.Count,
+            manifestPath
+        };
+    }
+
+    private static int RunImportCli(
+        string dbPath,
+        string? inPath,
+        bool strict,
+        bool checkGlossary)
+    {
+        string? stdinJson = string.IsNullOrWhiteSpace(inPath) ? Console.In.ReadToEnd() : null;
+        var (exitCode, payload) = ImportCore(dbPath, inPath, strict, checkGlossary, stdinJson);
+        Console.WriteLine(JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts));
+        return exitCode;
+    }
+
+    internal static (int ExitCode, object Payload) ImportCore(
+        string dbPath,
+        string? inPath,
+        bool strict = true,
+        bool checkGlossary = true,
+        string? rawJsonFallback = null)
+    {
+        var items = new List<AgentCommitItem>();
+        int filesProcessed = 0;
+        int skippedEmptyCount = 0;
+
+        if (!string.IsNullOrWhiteSpace(inPath) && Directory.Exists(inPath))
+        {
+            var jsonFiles = Directory.EnumerateFiles(inPath, "*.json", SearchOption.AllDirectories)
+                .Where(p => !string.Equals(Path.GetFileName(p), "_manifest.json", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (jsonFiles.Count == 0)
+            {
+                if (File.Exists(Path.Combine(inPath, "_manifest.json")))
+                {
+                    return (0, new
+                    {
+                        ok = true,
+                        dbPath,
+                        filesProcessed = 0,
+                        submittedCount = 0,
+                        skippedEmptyCount = 0,
+                        acceptedCount = 0,
+                        propagatedOccurrences = 0,
+                        rejectedCount = 0
+                    });
+                }
+                return (1, new { ok = false, error = $"No *.json files found under directory: {inPath}" });
+            }
+
+            foreach (string f in jsonFiles)
+            {
+                string content = File.ReadAllText(f);
+                if (string.IsNullOrWhiteSpace(content)) continue;
+                filesProcessed++;
+                ParseImportItems(content, items, ref skippedEmptyCount);
+            }
+        }
+        else
+        {
+            string? rawJson = !string.IsNullOrWhiteSpace(inPath)
+                ? File.ReadAllText(inPath)
+                : rawJsonFallback;
+            if (string.IsNullOrWhiteSpace(rawJson))
+                return (1, new { ok = false, error = "Missing translations JSON (pass --in <file|dir> or pipe via stdin)." });
+            filesProcessed = 1;
+            ParseImportItems(rawJson, items, ref skippedEmptyCount);
+        }
+
+        if (items.Count == 0)
+        {
+            return (0, new
+            {
+                ok = true,
+                dbPath,
+                filesProcessed,
+                submittedCount = 0,
+                skippedEmptyCount,
+                acceptedCount = 0,
+                propagatedOccurrences = 0,
+                rejectedCount = 0
+            });
+        }
+
+        using var store = new SqliteStore(dbPath);
+        var report = store.CommitTranslations(items, strict: strict, checkGlossary: checkGlossary);
+        bool ok = report.Rejections.Count == 0;
+        return (ok ? 0 : 2, new
+        {
+            ok,
+            dbPath,
+            filesProcessed,
+            submittedCount = items.Count,
+            skippedEmptyCount,
+            acceptedCount = report.AcceptedCount,
+            propagatedOccurrences = report.PropagatedOccurrences,
+            rejectedCount = report.Rejections.Count,
+            rejections = report.Rejections,
+            warningCount = report.Warnings?.Count ?? 0,
+            warnings = report.Warnings
+        });
+    }
+
+    private static string FormatPendingPackV2(
+        string? relFile,
+        string tierName,
+        IReadOnlyList<AgentWorkItem> items,
+        IReadOnlyList<GlossaryHint> glossary,
+        bool includeRelFilePerFunc)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("{");
+        sb.AppendLine("  \"schemaVersion\": 2,");
+        sb.AppendLine("  \"format\": \"eraloc-pending-pack\",");
+        if (!string.IsNullOrEmpty(relFile))
+            sb.AppendLine($"  \"relFile\": {JsonSerializer.Serialize(relFile, AgentTranslationDefaults.CompactJsonOpts)},");
+        sb.AppendLine($"  \"tier\": {JsonSerializer.Serialize(tierName, AgentTranslationDefaults.CompactJsonOpts)},");
+        sb.AppendLine($"  \"itemCount\": {items.Count},");
+
+        if (glossary.Count > 0)
+        {
+            var gItems = glossary.Select(g => JsonSerializer.Serialize(
+                new { table = g.Table, original = g.Original, translation = g.Translation },
+                AgentTranslationDefaults.CompactJsonOpts));
+            sb.AppendLine($"  \"glossary\": [{string.Join(", ", gItems)}],");
+        }
+
+        sb.AppendLine("  \"functions\": [");
+        var groups = includeRelFilePerFunc
+            ? items.GroupBy(i => (RelFile: i.RelFile ?? string.Empty, Func: i.FuncName ?? string.Empty)).ToList()
+            : items.GroupBy(i => (RelFile: string.Empty, Func: i.FuncName ?? string.Empty)).ToList();
+
+        for (int fi = 0; fi < groups.Count; fi++)
+        {
+            var g = groups[fi];
+            var gList = g.ToList();
+            sb.AppendLine("    {");
+            if (includeRelFilePerFunc && !string.IsNullOrEmpty(g.Key.RelFile))
+                sb.AppendLine($"      \"relFile\": {JsonSerializer.Serialize(g.Key.RelFile, AgentTranslationDefaults.CompactJsonOpts)},");
+            sb.AppendLine($"      \"func\": {JsonSerializer.Serialize(g.Key.Func, AgentTranslationDefaults.CompactJsonOpts)},");
+            sb.AppendLine("      \"items\": [");
+            for (int ii = 0; ii < gList.Count; ii++)
+            {
+                var it = gList[ii];
+                var obj = new Dictionary<string, object?>(6)
+                {
+                    ["hash"] = it.Hash
+                };
+                if (!string.IsNullOrEmpty(it.CommandKind) && !string.Equals(it.CommandKind, "CSV", StringComparison.OrdinalIgnoreCase))
+                    obj["command"] = it.CommandKind;
+                if (it.BranchPath is { Count: > 0 })
+                    obj["branch"] = it.BranchPath;
+                if (!string.IsNullOrEmpty(it.CsvField))
+                    obj["csvField"] = it.CsvField;
+                obj["original"] = it.Original;
+                obj["translation"] = "";
+
+                string comma = ii + 1 < gList.Count ? "," : "";
+                sb.AppendLine($"        {JsonSerializer.Serialize(obj, AgentTranslationDefaults.CompactJsonOpts)}{comma}");
+            }
+            sb.AppendLine("      ]");
+            string fComma = fi + 1 < groups.Count ? "," : "";
+            sb.AppendLine($"    }}{fComma}");
+        }
+        sb.AppendLine("  ]");
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    private static void ParseImportItems(string rawJson, List<AgentCommitItem> items, ref int skippedEmptyCount)
+    {
+        using var doc = JsonDocument.Parse(rawJson);
+        var root = doc.RootElement;
+
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                AddArrayItems(arr, items, ref skippedEmptyCount);
+            }
+            else if (root.TryGetProperty("functions", out var funcsArr) && funcsArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var fnObj in funcsArr.EnumerateArray())
+                {
+                    if (fnObj.ValueKind == JsonValueKind.Object &&
+                        fnObj.TryGetProperty("items", out var fnItems) &&
+                        fnItems.ValueKind == JsonValueKind.Array)
+                    {
+                        AddArrayItems(fnItems, items, ref skippedEmptyCount);
+                    }
+                }
+            }
+            else
+            {
+                foreach (var prop in root.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                    {
+                        string val = prop.Value.GetString() ?? string.Empty;
+                        if (string.IsNullOrEmpty(val))
+                        {
+                            skippedEmptyCount++;
+                            continue;
+                        }
+                        items.Add(new AgentCommitItem(prop.Name, val, TextStage.Translated));
+                    }
+                }
+            }
+        }
+        else if (root.ValueKind == JsonValueKind.Array)
+        {
+            AddArrayItems(root, items, ref skippedEmptyCount);
+        }
+    }
+
+    private static void AddArrayItems(JsonElement arr, List<AgentCommitItem> items, ref int skippedEmptyCount)
+    {
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+                continue;
+            string? hash = null;
+            if (el.TryGetProperty("hash", out var hProp) || el.TryGetProperty("textHash", out hProp) || el.TryGetProperty("text_hash", out hProp))
+                hash = hProp.GetString();
+            if (string.IsNullOrWhiteSpace(hash))
+                continue;
+
+            string tr = string.Empty;
+            if (el.TryGetProperty("translation", out var tProp) || el.TryGetProperty("zh", out tProp))
+                tr = tProp.GetString() ?? string.Empty;
+
+            if (string.IsNullOrEmpty(tr))
+            {
+                skippedEmptyCount++;
+                continue;
+            }
+
+            var stage = TextStage.Translated;
+            if (el.TryGetProperty("stage", out var sProp) && sProp.ValueKind == JsonValueKind.Number && sProp.TryGetInt32(out int stInt))
+                stage = (TextStage)stInt;
+
+            items.Add(new AgentCommitItem(hash, tr, stage));
+        }
     }
 
     private static int RunReleaseBatch(string dbPath, string batchId)
@@ -433,9 +854,13 @@ public static class Program
         int maxFuncs,
         int autoExplore,
         bool preview,
-        int maxWidth)
+        int maxWidth,
+        bool progress = true)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
+        Action<string>? onProgress = progress
+            ? msg => { Console.Error.WriteLine(msg); Console.Error.Flush(); }
+            : null;
         var report = EraTestEngine.Run(
             gameDir: gameDir,
             baselineDir: baselineDir,
@@ -444,7 +869,8 @@ public static class Program
             maxFunctions: maxFuncs,
             autoExploreSteps: autoExplore,
             includePreview: preview,
-            maxWidthChars: maxWidth);
+            maxWidthChars: maxWidth,
+            progress: onProgress);
         Console.WriteLine(JsonSerializer.Serialize(report, AgentTranslationDefaults.JsonOpts));
         return report.Ok ? 0 : 2;
     }
@@ -536,15 +962,13 @@ public static class Program
 
     private static int RunSetCallRulesCli(string dbPath, string? rulesPath, bool merge, string? gameDir)
     {
-        string rawJson;
-        if (!string.IsNullOrWhiteSpace(rulesPath))
-            rawJson = File.ReadAllText(rulesPath);
-        else if (Console.IsInputRedirected)
-            rawJson = Console.In.ReadToEnd();
-        else
-            return Fail("Missing --rules <rules.json> (or pipe JSON via stdin)");
+        string raw = !string.IsNullOrWhiteSpace(rulesPath)
+            ? File.ReadAllText(rulesPath)
+            : Console.In.ReadToEnd();
+        if (string.IsNullOrWhiteSpace(raw))
+            return Fail("Missing rules JSON (pass --rules <file> or pipe via stdin).");
 
-        var rules = JsonSerializer.Deserialize<List<CallRule>>(rawJson, AgentTranslationDefaults.JsonOpts) ?? [];
+        var rules = JsonSerializer.Deserialize<List<CallRule>>(raw, AgentTranslationDefaults.JsonOpts) ?? [];
         var result = HostWorkflows.SetCallRules(dbPath, rules, merge, gameDir);
         Console.WriteLine(JsonSerializer.Serialize(result, AgentTranslationDefaults.JsonOpts));
         return 0;
@@ -584,9 +1008,12 @@ public static class Program
                         [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
-              apply     --game <dir> --db <path> --out <dir>  Write translations back with zero-.als numeric linkage
+              export-pending --db <path> --out <dir|file> [--tier L1_...|all] [--file-prefix P] [--csv-only|--erb-only] [--single-file] [--clean]  Export pending entries (schemaVersion 2 grouped by func) + _manifest.json
+              import    --db <path> --in <file|dir> [--no-strict] [--no-glossary]  Bulk import translated JSON file/dir (v1/v2, skips _manifest.json & empty) with lint validation
+              lint      --db <path> [--game <dir>] [--limit 200] [--no-format] [--no-glossary]  Validate translations in DB (lease-free)
+              apply     --game <dir> --db <path> --out <dir> [--no-progress]  Write translations back with zero-.als numeric linkage
               test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]
-                        [--max-funcs N] [--auto-explore N] [--preview] [--max-width N]  Unified tiered test engine
+                        [--max-funcs N] [--auto-explore N] [--preview] [--max-width N] [--no-progress]  Unified tiered test engine
               glossary-seed --db <path> [--csv-only]          Seed matching terms from built-in ERA dictionary
               glossary-list --db <path> [--table T] [--translated-only]  List glossary terms
               glossary-set  --db <path> [--table T --original O --translation X]  Upsert glossary terms

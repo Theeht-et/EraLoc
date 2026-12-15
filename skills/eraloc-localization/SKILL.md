@@ -26,7 +26,7 @@ description: 当使用 EraLoc MCP 工具对 Emuera（Era 系列）日文游戏�
   - 系统属性与道具（`ABL`、`TALENT`、`ITEM`、`EXP`、`MARK`、`BASE` 等）
 - 锁定核心术语译名后再推进正文批次，避免长文本翻译过程中出现同一角色或属性译名漂移。
 
-### 阶段三：IR 批次翻译（二选一，避免混用冲突）
+### 阶段三：IR 批次翻译（三选一，避免混用冲突）
 
 根据当前任务模式选择一种翻译路径，切勿同时并发混用导致租约（Lease）或进度冲突：
 
@@ -37,6 +37,10 @@ description: 当使用 EraLoc MCP 工具对 Emuera（Era 系列）日文游戏�
 - **模式 B：外部 LLM 并发批翻（大规模全量推进）**
   1. 确认外部 API 配置与并发参数后，调用 `eraloc_auto_translate`（内部共享同一套 `PrunedIrProtocol` 与租约机制）。
   2. 可使用文件前缀过滤分模块推进，完成后再对关键剧情或报错条目人工复核。
+- **模式 C：无租约文件包批翻（多子代理并发 / 直接编辑 JSON）**
+  1. 调用 `eraloc_export_pending`（`outPath` 设为独立工作目录，建议加 `clean: true`）导出 `schemaVersion: 2` 按函数分组的待翻包及 `_manifest.json` 索引。
+  2. 在导出的 `.json` 中直接填写 `"translation"`（留空 `""` 会自动跳过）。
+  3. 调用 `eraloc_import` 批量校验并入库（自动跳过 `_manifest.json` 与空译文），可随时用 `eraloc_lint` 独立校验全库，再用 `export-pending` + `clean: true` 清理已完成文件。
 
 ### 阶段四：写回与三阶段验证（强制门禁）
 1. 调用 `eraloc_apply` 将已提交的译文写回游戏目录（非 `.csv` 文件会自动应用 3-Pass 对齐补偿，核心系统 CSV 与 ERB 下标通过零 `.als` 数字下沉联动）。

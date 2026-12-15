@@ -99,6 +99,9 @@ public sealed partial class McpServer
                 "eraloc_commit_ir" => CallCommitIr(args),
                 "eraloc_auto_translate" => CallAutoTranslate(args),
                 "eraloc_export" => CallExport(args),
+                "eraloc_export_pending" => CallExportPending(args),
+                "eraloc_import" => CallImport(args),
+                "eraloc_lint" => CallLint(args),
                 "eraloc_apply" => CallApply(args),
                 "eraloc_glossary_list" => CallGlossaryList(args),
                 "eraloc_glossary_seed" => CallGlossarySeed(args),
@@ -267,6 +270,46 @@ public sealed partial class McpServer
         using var store = new SqliteStore(dbPath);
         int exported = store.ExportOverlayPack(outPath);
         return new { ok = true, dbPath, outPath, exported };
+    }
+
+    private object CallExportPending(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string outPath = args["outPath"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing required argument: outPath");
+        string? tier = args["tier"]?.GetValue<string>();
+        string? filePrefix = args["filePrefix"]?.GetValue<string>();
+        bool? csvOnly = args["csvOnly"]?.GetValue<bool>() == true
+            ? true
+            : args["erbOnly"]?.GetValue<bool>() == true ? false : null;
+        bool singleFile = args["singleFile"]?.GetValue<bool>() ?? false;
+        bool clean = args["clean"]?.GetValue<bool>() ?? false;
+
+        return Program.ExportPendingCore(dbPath, outPath, tier, filePrefix, csvOnly, singleFile, clean);
+    }
+
+    private object CallImport(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string inPath = args["inPath"]?.GetValue<string>()
+            ?? throw new ArgumentException("Missing required argument: inPath");
+        bool strict = args["strict"]?.GetValue<bool>() ?? true;
+        bool checkGlossary = args["checkGlossary"]?.GetValue<bool>() ?? true;
+
+        var (_, payload) = Program.ImportCore(dbPath, inPath, strict, checkGlossary);
+        return payload;
+    }
+
+    private object CallLint(JsonObject args)
+    {
+        string dbPath = args["dbPath"]?.GetValue<string>() ?? _defaultDbPath;
+        string? gameDir = args["gameDir"]?.GetValue<string>();
+        int limit = args["limit"]?.GetValue<int>() ?? 200;
+        bool includeFormat = args["includeFormat"]?.GetValue<bool>() ?? true;
+        bool includeGlossary = args["includeGlossary"]?.GetValue<bool>() ?? true;
+
+        var (_, payload) = Program.LintCore(dbPath, gameDir, limit, includeFormat, includeGlossary);
+        return payload;
     }
 
     private object CallApply(JsonObject args)

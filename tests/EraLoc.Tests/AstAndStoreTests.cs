@@ -23,6 +23,16 @@ public sealed class AstAndStoreTests
     }
 
     [Fact]
+    public void IsNoiseOrAsciiArt_FiltersPureInterpolationCodeLines_ButKeepsQuotedOrMixedText()
+    {
+        Assert.True(AstExtractor.IsNoiseOrAsciiArt("%テキスト:LOCAL%"));
+        Assert.True(AstExtractor.IsNoiseOrAsciiArt("{総量}/{CALC_ANUS_SIZE(ARG:0)}ml"));
+        Assert.True(AstExtractor.IsNoiseOrAsciiArt("%ITEMNAME:商品ID, 18, LEFT%"));
+        Assert.False(AstExtractor.IsNoiseOrAsciiArt(@"%""（空きスロット）"", 18, LEFT%"));
+        Assert.False(AstExtractor.IsNoiseOrAsciiArt("%CALLNAME:TARGET%の体力"));
+    }
+
+    [Fact]
     public void ExtractPlaceholderSignature_PreservesOrderIndependentMatch()
     {
         string sig1 = AstExtractor.ExtractPlaceholderSignature("%CALLNAME:TARGET%的体力为{BASE:0}");
@@ -396,7 +406,7 @@ public sealed class AstAndStoreTests
 
             // 3. tools/list
             var listResp = JsonNode.Parse(server.ProcessLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")!)!;
-            Assert.Equal(23, listResp["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(26, listResp["result"]!["tools"]!.AsArray().Count);
 
             // 4. eraloc_init
             string callInit = JsonSerializer.Serialize(new
@@ -1367,6 +1377,111 @@ public sealed class AstAndStoreTests
             Assert.True(smokePayload["smokeMode"]!.GetValue<bool>());
             Assert.Equal(1, smokePayload["report"]!["TotalCases"]!.GetValue<int>());
             Assert.Equal(1, smokePayload["report"]!["PassedCases"]!.GetValue<int>());
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+    [Fact]
+    public void ExportPendingAndImportDirectory_RoundTripsByFilePacks_WithLinterValidation()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"era_exppend_{Guid.NewGuid():N}");
+        string erbDir = Path.Combine(root, "ERB", "SYSTEM");
+        string csvDir = Path.Combine(root, "CSV");
+        string pendingDir = Path.Combine(root, "pending_l1");
+        string dbPath = Path.Combine(root, "eraloc.db");
+        Directory.CreateDirectory(erbDir);
+        Directory.CreateDirectory(csvDir);
+
+        File.WriteAllText(Path.Combine(csvDir, "Abl.csv"), "0,体力\n");
+        File.WriteAllText(Path.Combine(erbDir, "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL 最初のメッセージ
+            PRINTFORML %CALLNAME:MASTER%の体力
+            """);
+
+        try
+        {
+            var bundle = new AstExtractor().ExtractFromGame(root);
+            using (var store = new SqliteStore(dbPath))
+            {
+                store.SaveExtraction(bundle);
+            }
+
+            // 1. Export pending L1 items grouped by file
+            int expExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--tier", "L1_CoreSkeleton"]);
+            Assert.Equal(0, expExit);
+
+            string csvPackPath = Path.Combine(pendingDir, "CSV", "Abl.csv.json");
+            string erbPackPath = Path.Combine(pendingDir, "ERB", "SYSTEM", "MAIN.ERB.json");
+            string manifestPath = Path.Combine(pendingDir, "_manifest.json");
+            Assert.True(File.Exists(csvPackPath));
+            Assert.True(File.Exists(erbPackPath));
+            Assert.True(File.Exists(manifestPath));
+
+            var manifest1 = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+            Assert.Equal("eraloc-pending-manifest", manifest1["format"]!.GetValue<string>());
+            Assert.Equal(2, manifest1["fileCount"]!.GetValue<int>());
+            Assert.Equal(3, manifest1["totalItems"]!.GetValue<int>());
+
+            // 2. Verify v2 grouped-by-func format & omitted null/empty fields; fill CSV pack + 1 of 2 ERB items
+            var csvJson = JsonNode.Parse(File.ReadAllText(csvPackPath))!;
+            Assert.Equal(2, csvJson["schemaVersion"]!.GetValue<int>());
+            var csvFirstItem = csvJson["functions"]![0]!["items"]![0]!.AsObject();
+            Assert.False(csvFirstItem.ContainsKey("command"));
+            Assert.False(csvFirstItem.ContainsKey("branch"));
+            csvFirstItem["translation"] = "体力值";
+            File.WriteAllText(csvPackPath, csvJson.ToJsonString());
+
+            var erbJson = JsonNode.Parse(File.ReadAllText(erbPackPath))!;
+            Assert.Equal(2, erbJson["schemaVersion"]!.GetValue<int>());
+            var erbFnItems = erbJson["functions"]![0]!["items"]!.AsArray();
+            Assert.False(erbFnItems[0]!.AsObject().ContainsKey("csvField"));
+            Assert.False(erbFnItems[0]!.AsObject().ContainsKey("branch"));
+            erbFnItems[0]!["translation"] = "第一条消息";
+            // items[1] left as "" to verify skippedEmptyCount behavior
+            File.WriteAllText(erbPackPath, erbJson.ToJsonString());
+
+            int impExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
+            Assert.Equal(0, impExit);
+
+            // 2b. Re-export with --clean: completed CSV pack should be removed, ERB pack should shrink to 1 item
+            int cleanExpExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--tier", "L1_CoreSkeleton", "--clean"]);
+            Assert.Equal(0, cleanExpExit);
+            Assert.False(File.Exists(csvPackPath));
+            Assert.True(File.Exists(erbPackPath));
+            var manifest2 = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+            Assert.Equal(1, manifest2["fileCount"]!.GetValue<int>());
+            Assert.Equal(1, manifest2["totalItems"]!.GetValue<int>());
+            erbJson = JsonNode.Parse(File.ReadAllText(erbPackPath))!;
+            Assert.Single(erbJson["functions"]![0]!["items"]!.AsArray());
+
+            // 3. Corrupt placeholder in remaining item and verify strict import rejects it
+            erbJson["functions"]![0]!["items"]![0]!["translation"] = "缺少占位符";
+            File.WriteAllText(erbPackPath, erbJson.ToJsonString());
+            int badImpExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
+            Assert.Equal(2, badImpExit);
+
+            // 4. Fix placeholder and re-import directory cleanly
+            erbJson["functions"]![0]!["items"]![0]!["translation"] = "%CALLNAME:MASTER%的体力";
+            File.WriteAllText(erbPackPath, erbJson.ToJsonString());
+            int okImpExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
+            Assert.Equal(0, okImpExit);
+
+            // 5. Re-export with --clean when 100% complete: no pack files left, manifest reports 0, import is a no-op
+            int finalExpExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--tier", "L1_CoreSkeleton", "--clean"]);
+            Assert.Equal(0, finalExpExit);
+            Assert.False(File.Exists(erbPackPath));
+            var manifest3 = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+            Assert.Equal(0, manifest3["fileCount"]!.GetValue<int>());
+            Assert.Equal(0, manifest3["totalItems"]!.GetValue<int>());
+            Assert.Equal(0, Program.Main(["import", "--db", dbPath, "--in", pendingDir]));
+
+            using var verifyStore = new SqliteStore(dbPath);
+            var stats = verifyStore.GetStats();
+            Assert.Equal(0, stats.PendingUnique);
+            Assert.Equal(3, stats.DoneUnique);
         }
         finally
         {

@@ -207,7 +207,7 @@ public sealed class PrunedIrChunkingTests
             @SYSTEM_TITLE
             PRINTL 親密が上がった
             PRINTFORML [99] %CALLNAME:MASTER%の従順Lv
-            PRINTFORML {MARK:親密}
+            PRINTFORML 数値:{MARK:親密}
             """);
 
         try
@@ -256,7 +256,7 @@ public sealed class PrunedIrChunkingTests
                 else if (meta.Original.Contains("従順Lv"))
                     aiDict[id] = "[99] %CALLNAME:MASTER%的顺从Lv";
                 else
-                    aiDict[id] = "{MARK:親密}";
+                    aiDict[id] = "数值:{MARK:親密}";
             }
 
             var report = proto.CommitIr(store, erbPayload.BatchId, JsonSerializer.Serialize(aiDict));
@@ -266,7 +266,7 @@ public sealed class PrunedIrChunkingTests
             Assert.Equal(1, report.WarningCount);
             Assert.NotNull(report.Warnings);
             Assert.Contains(report.Warnings!, w => w.Reason.StartsWith("GLOSSARY_INCONSISTENCY:") && w.Original.Contains("親密が上がった"));
-            Assert.DoesNotContain(report.Warnings!, w => w.Original == "{MARK:親密}");
+            Assert.DoesNotContain(report.Warnings!, w => w.Original == "数値:{MARK:親密}");
         }
         finally
         {

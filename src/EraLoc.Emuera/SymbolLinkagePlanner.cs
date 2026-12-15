@@ -22,6 +22,13 @@ internal sealed class LineRewritePlan
 /// </summary>
 internal static class SymbolLinkagePlanner
 {
+    private static readonly Regex NonCharaNameVarRegex = new(
+        $@"\b({string.Join('|', EraCsvSchema.NameVarToTable
+            .Where(kv => kv.Value is not ("CHARANAME" or "CSTR"))
+            .Select(kv => Regex.Escape(kv.Key))
+            .OrderByDescending(k => k.Length))})\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static (bool AstInspected, Dictionary<(string RelFile, int LineNo), LineRewritePlan> Plans) CollectAstLinePlans(
         string srcGameDir,
         string srcErb,
@@ -30,34 +37,58 @@ internal static class SymbolLinkagePlanner
         List<string> warnings)
     {
         var plans = new Dictionary<(string RelFile, int LineNo), LineRewritePlan>();
+        var warningSet = new HashSet<string>(warnings, StringComparer.Ordinal);
+        var resolvedFileCache = new Dictionary<string, (string FullPath, string RelPath, string[] Lines)>(StringComparer.OrdinalIgnoreCase);
         bool inspected = false;
 
-        string ResolveErbFullPath(ScriptPosition? pos)
+        void AddWarningUnique(string w)
         {
-            if (pos == null || string.IsNullOrEmpty(pos.Value.Filename))
-                return string.Empty;
-
-            string rawPath = pos.Value.Filename.Replace('\\', Path.DirectorySeparatorChar);
-            if (Path.IsPathRooted(rawPath) && File.Exists(rawPath))
-                return rawPath;
-
-            string trimmed = rawPath.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            string fromRoot = Path.DirectorySeparatorChar + trimmed;
-            if (File.Exists(fromRoot))
-                return fromRoot;
-
-            string fullPath = Path.Combine(srcErb, trimmed);
-            if (!File.Exists(fullPath))
-                fullPath = EraTextUtils.ResolveCaseInsensitivePath(srcErb, trimmed);
-            return fullPath;
+            if (warningSet.Add(w))
+                warnings.Add(w);
         }
 
-        string GetRelErbPath(ScriptPosition? pos)
+        (string FullPath, string RelPath, string[] Lines) GetFileInfo(ScriptPosition? pos)
         {
-            string full = ResolveErbFullPath(pos);
-            if (string.IsNullOrEmpty(full))
-                return string.Empty;
-            return Path.GetRelativePath(srcErb, full).Replace('\\', '/').ToLowerInvariant();
+            if (pos == null || string.IsNullOrEmpty(pos.Value.Filename))
+                return (string.Empty, string.Empty, Array.Empty<string>());
+
+            string key = pos.Value.Filename;
+            if (resolvedFileCache.TryGetValue(key, out var cached))
+                return cached;
+
+            string rawPath = key.Replace('\\', Path.DirectorySeparatorChar);
+            string fullPath;
+            if (Path.IsPathRooted(rawPath) && File.Exists(rawPath))
+            {
+                fullPath = rawPath;
+            }
+            else
+            {
+                string trimmed = rawPath.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string fromRoot = Path.DirectorySeparatorChar + trimmed;
+                if (File.Exists(fromRoot))
+                {
+                    fullPath = fromRoot;
+                }
+                else
+                {
+                    string candidate = Path.Combine(srcErb, trimmed);
+                    fullPath = File.Exists(candidate)
+                        ? candidate
+                        : EraTextUtils.ResolveCaseInsensitivePath(srcErb, trimmed);
+                }
+            }
+
+            string rel = string.IsNullOrEmpty(fullPath)
+                ? string.Empty
+                : Path.GetRelativePath(srcErb, fullPath).Replace('\\', '/').ToLowerInvariant();
+            string[] lines = (!string.IsNullOrEmpty(fullPath) && File.Exists(fullPath))
+                ? EraTextUtils.ReadGameLines(fullPath)
+                : Array.Empty<string>();
+
+            var entry = (fullPath, rel, lines);
+            resolvedFileCache[key] = entry;
+            return entry;
         }
 
         LineRewritePlan GetOrCreatePlan(string rel, int lineNo)
@@ -119,7 +150,7 @@ internal static class SymbolLinkagePlanner
                         if (args[1] is not SingleStrTerm)
                         {
                             string varLabel = (args[0] as VariableTerm)?.Identifier?.Name ?? args[0]?.ToString() ?? "?";
-                            warnings.Add($"Dynamic GETNUM in ERB/{rel}:{lineNo}: GETNUM({varLabel}, ...) (ensure upstream variable uses translated CSV names).");
+                            AddWarningUnique($"Dynamic GETNUM in ERB/{rel}:{lineNo}: GETNUM({varLabel}, ...) (ensure upstream variable uses translated CSV names).");
                         }
                     }
                     else if (typeName is "EqualStrStr" or "NotEqualStrStr" && args.Count == 2)
@@ -158,7 +189,7 @@ internal static class SymbolLinkagePlanner
                         string? tbl = TryGetSemanticTable(args[0]);
                         if (tbl != null && tbl != "CHARANAME" && tbl != "CSTR")
                         {
-                            warnings.Add($"STRFIND/SUBSTRING with *NAME in ERB/{rel}:{lineNo}: verify keyword consistency with translated CSV.");
+                            AddWarningUnique($"STRFIND/SUBSTRING with *NAME in ERB/{rel}:{lineNo}: verify keyword consistency with translated CSV.");
                         }
                     }
                     break;
@@ -177,6 +208,8 @@ internal static class SymbolLinkagePlanner
 
             inspected = true;
 
+            bool hasItemPrice = allVars.ContainsKey("ITEMPRICE");
+
             foreach (var label in allLabels)
             {
                 var selectTableStack = new Stack<string?>();
@@ -185,7 +218,7 @@ internal static class SymbolLinkagePlanner
                 {
                     if (cur is InstructionLine instr && instr.Position != null)
                     {
-                        string rel = GetRelErbPath(instr.Position);
+                        var (_, rel, fileLines) = GetFileInfo(instr.Position);
                         int lineNo = instr.Position.Value.LineNo;
                         if (!string.IsNullOrEmpty(rel) && lineNo > 0)
                         {
@@ -235,63 +268,55 @@ internal static class SymbolLinkagePlanner
                             AstWalker.WalkInstructionExpressions(instr, e => InspectExprNode(e, rel, lineNo, plan));
 
                             // 统一处理：{ ... } 多行续行块（Emuera 将 Position 记在闭合 '}' 行）以及常量折叠的 *NAME / ITEMPRICE
-                            string fullPath = ResolveErbFullPath(instr.Position);
-                            if (!string.IsNullOrEmpty(fullPath) && File.Exists(fullPath))
+                            if (lineNo <= fileLines.Length)
                             {
-                                string[] fileLines = EraTextUtils.ReadGameLines(fullPath);
-                                if (lineNo >= 1 && lineNo <= fileLines.Length)
+                                var (startLineNo, _) = AstWalker.ResolveBraceContinuationRange(fileLines, lineNo);
+
+                                for (int ln = startLineNo; ln <= lineNo; ln++)
                                 {
-                                    var (startLineNo, _) = AstWalker.ResolveBraceContinuationRange(fileLines, lineNo);
-
-                                    for (int ln = startLineNo; ln <= lineNo; ln++)
+                                    var targetPlan = ln == lineNo ? plan : GetOrCreatePlan(rel, ln);
+                                    if (ln != lineNo)
                                     {
-                                        var targetPlan = ln == lineNo ? plan : GetOrCreatePlan(rel, ln);
-                                        if (ln != lineNo)
+                                        foreach (var sv in plan.SubscriptVars)
+                                            targetPlan.SubscriptVars.Add(sv);
+                                        foreach (var sr in plan.SyncReplacements)
                                         {
-                                            foreach (var sv in plan.SubscriptVars)
-                                                targetPlan.SubscriptVars.Add(sv);
-                                            foreach (var sr in plan.SyncReplacements)
-                                            {
-                                                if (!targetPlan.SyncReplacements.Any(x => x.TableKey == sr.TableKey && x.Original == sr.Original && x.AllowUnquotedAssign == sr.AllowUnquotedAssign))
-                                                    targetPlan.SyncReplacements.Add(sr);
-                                            }
+                                            if (!targetPlan.SyncReplacements.Any(x => x.TableKey == sr.TableKey && x.Original == sr.Original && x.AllowUnquotedAssign == sr.AllowUnquotedAssign))
+                                                targetPlan.SyncReplacements.Add(sr);
                                         }
+                                    }
 
-                                        string codeNoComment = EraLineSpanScanner.StripInlineComment(fileLines[ln - 1]);
-                                        if (allVars.ContainsKey("ITEMPRICE") &&
-                                            codeNoComment.Contains("ITEMPRICE:", StringComparison.OrdinalIgnoreCase))
+                                    string codeNoComment = EraLineSpanScanner.StripInlineComment(fileLines[ln - 1]);
+                                    if (hasItemPrice &&
+                                        codeNoComment.Contains("ITEMPRICE:", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        targetPlan.SubscriptVars.Add("ITEMPRICE");
+                                    }
+                                    if ((codeNoComment.Contains("STRFIND", StringComparison.OrdinalIgnoreCase) ||
+                                         codeNoComment.Contains("SUBSTRING", StringComparison.OrdinalIgnoreCase)) &&
+                                        NonCharaNameVarRegex.IsMatch(codeNoComment))
+                                    {
+                                        AddWarningUnique($"STRFIND/SUBSTRING with *NAME in ERB/{rel}:{ln}: verify keyword consistency with translated CSV.");
+                                    }
+                                    if (codeNoComment.Contains('"', StringComparison.Ordinal) &&
+                                        (codeNoComment.Contains("==", StringComparison.Ordinal) ||
+                                         codeNoComment.Contains("!=", StringComparison.Ordinal) ||
+                                         codeNoComment.Contains("GROUPMATCH", StringComparison.OrdinalIgnoreCase) ||
+                                         codeNoComment.Contains("FINDELEMENT", StringComparison.OrdinalIgnoreCase) ||
+                                         codeNoComment.Contains("MATCH", StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        foreach (Match m in NonCharaNameVarRegex.Matches(codeNoComment))
                                         {
-                                            targetPlan.SubscriptVars.Add("ITEMPRICE");
-                                        }
-                                        if ((codeNoComment.Contains("STRFIND", StringComparison.OrdinalIgnoreCase) ||
-                                             codeNoComment.Contains("SUBSTRING", StringComparison.OrdinalIgnoreCase)) &&
-                                            EraCsvSchema.NameVarToTable.Any(kv => kv.Value is not ("CHARANAME" or "CSTR") &&
-                                                Regex.IsMatch(codeNoComment, $@"\b{Regex.Escape(kv.Key)}\b", RegexOptions.IgnoreCase)))
-                                        {
-                                            string w = $"STRFIND/SUBSTRING with *NAME in ERB/{rel}:{ln}: verify keyword consistency with translated CSV.";
-                                            if (!warnings.Contains(w))
-                                                warnings.Add(w);
-                                        }
-                                        if (codeNoComment.Contains("==", StringComparison.Ordinal) ||
-                                            codeNoComment.Contains("!=", StringComparison.Ordinal) ||
-                                            codeNoComment.Contains("GROUPMATCH", StringComparison.OrdinalIgnoreCase) ||
-                                            codeNoComment.Contains("FINDELEMENT", StringComparison.OrdinalIgnoreCase) ||
-                                            codeNoComment.Contains("MATCH", StringComparison.OrdinalIgnoreCase))
-                                        {
-                                            foreach (var (nv, tblKey) in EraCsvSchema.NameVarToTable)
+                                            if (EraCsvSchema.NameVarToTable.TryGetValue(m.Groups[1].Value, out string? tblKey) &&
+                                                tableToOrigToTrans.TryGetValue(tblKey, out var tblMap))
                                             {
-                                                if (tblKey is "CHARANAME" or "CSTR")
-                                                    continue;
-                                                if (Regex.IsMatch(codeNoComment, $@"\b{Regex.Escape(nv)}\b", RegexOptions.IgnoreCase) &&
-                                                    tableToOrigToTrans.TryGetValue(tblKey, out var tblMap))
+                                                foreach (var (orig, trans) in tblMap)
                                                 {
-                                                    foreach (var (orig, trans) in tblMap)
+                                                    if (codeNoComment.Contains(orig, StringComparison.Ordinal) &&
+                                                        codeNoComment.Contains($"\"{orig}\"", StringComparison.Ordinal) &&
+                                                        !targetPlan.SyncReplacements.Any(x => x.TableKey == tblKey && x.Original == orig))
                                                     {
-                                                        if (codeNoComment.Contains($"\"{orig}\"", StringComparison.Ordinal) &&
-                                                            !targetPlan.SyncReplacements.Any(x => x.TableKey == tblKey && x.Original == orig))
-                                                        {
-                                                            targetPlan.SyncReplacements.Add((tblKey, orig, trans, false));
-                                                        }
+                                                        targetPlan.SyncReplacements.Add((tblKey, orig, trans, false));
                                                     }
                                                 }
                                             }

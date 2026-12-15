@@ -26,7 +26,8 @@ public sealed class SourceWriteBack
         string gameDir,
         string outDir,
         IReadOnlyList<WriteBackOccurrence> occurrences,
-        WriteBackOptions options)
+        WriteBackOptions options,
+        Action<string>? progress = null)
     {
         if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir))
             throw new DirectoryNotFoundException($"Game directory not found: {gameDir}");
@@ -41,7 +42,9 @@ public sealed class SourceWriteBack
         if (dstFull.StartsWith(srcFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Output directory cannot be nested inside the source game directory.");
 
+        progress?.Invoke("[apply] 1/3 Copying source files...");
         int copiedFiles = CopyDirectory(srcFull, dstFull);
+        progress?.Invoke($"[apply] 2/3 Patching translated occurrences ({occurrences.Count} items)...");
         var warnings = new List<string>();
         var skippedItems = new List<WriteBackSkippedItem>();
         int patchedFiles = 0;
@@ -189,7 +192,7 @@ public sealed class SourceWriteBack
             }
         }
 
-        var linkageStats = SymbolLinkageRewriter.Apply(srcFull, dstFull, warnings);
+        var linkageStats = SymbolLinkageRewriter.Apply(srcFull, dstFull, warnings, progress);
         patchedFiles += linkageStats.PatchedFiles;
 
         return new WriteBackReport(

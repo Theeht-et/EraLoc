@@ -58,6 +58,17 @@ For each chunk:
 - **Keep formatting & HTML structure intact**: Preserve line structure, ERA escape sequences (`\%`), and `HTML_PRINT` tags/locked attributes.
 - **Respect `[GLOSSARY]` hints**: Match established CSV terminology for abilities, talents, items, and character names.
 
+### Alternative Lease-Free Workflow: Agent File-Set Mode (`export-pending` -> `import` -> `lint`)
+For multi-agent parallel translation or direct file editing without lease timeouts:
+1. Export pending entries grouped by function (`schemaVersion: 2`, omitting default `"CSV"` / empty fields, plus `_manifest.json` index):
+   - MCP: `eraloc_export_pending` with `{"outPath": "<work-dir>", "tier": "L1_CoreSkeleton", "clean": true}` (or `"tier": "all"`, optional `csvOnly` / `erbOnly` / `filePrefix` / `singleFile`)
+   - CLI: `dotnet run --project src/EraLoc.Host -- export-pending --db eraloc.db --out <work-dir> --tier L1_CoreSkeleton --clean`
+2. Translate `"translation": ""` fields directly in each exported `.json` file (leave untranslated items as `""` to skip automatically).
+3. Bulk import with `TranslationLinter` validation (accepts `v2` `functions[].items`, `v1` `items`, or `{hash: trans}`, automatically skipping `_manifest.json`):
+   - MCP: `eraloc_import` with `{"inPath": "<work-dir>"}`
+   - CLI: `dotnet run --project src/EraLoc.Host -- import --db eraloc.db --in <work-dir>`
+4. Run standalone lease-free DB lint anytime via `eraloc_lint` (or CLI `lint --db eraloc.db [--game <dir>]`), and re-run `export-pending --clean` to refresh `_manifest.json` with only remaining pending files.
+
 ---
 
 ## 3. Phase 3: Write-Back & Unified Tiered Verification
