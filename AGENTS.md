@@ -77,3 +77,15 @@ For each chunk:
    - For custom test cases (`varOverrides`, `forcedRand`) or testing `overlay.json`, use `eraloc_run_batch` (`run-batch`); `eraloc_scan_unextracted` remains available for targeted unextracted Japanese scanning.
 3. **Overlay Pack Export (Optional)**:
    - MCP: `eraloc_export` (`outPath: "overlay.json"`).
+
+---
+
+## 4. Development & PR Guidelines (AST-First + Real-Game Regression Gate)
+
+When modifying `EraLoc.Emuera` or adding new ERB/CSV analysis or write-back rules:
+1. **Use `AstWalker` (`src/EraLoc.Emuera/AstWalker.cs`), never ad-hoc regex line scanning**:
+   - Traverse instructions and expressions via `AstWalker.WalkInstructionExpressions`, `AstWalker.WalkExpression`, and `AstWalker.EnumerateArgumentExpressions` (which cover all `Emuera.Core` `Argument` subclasses).
+   - Resolve `{ ... }` multi-line continuation blocks via `AstWalker.ResolveBraceContinuationRange` since `Emuera.Core` assigns `Position.LineNo` to the closing `}` line.
+2. **Mandatory Verification Before Opening/Updating a PR**:
+   - Run `dotnet test EraLoc.sln --configuration Release` and verify 0 failures.
+   - For analyzer, extractor, or write-back changes, run a real-game regression check (e.g., `eraFGOK`) with `eraloc apply` and `eraloc test --profile standard`, confirming no spike in false-positive warnings and `newL2 == 0` against the unpatched baseline.

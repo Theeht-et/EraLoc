@@ -239,4 +239,42 @@ public sealed class EraTestEngineTests
         Assert.Equal("warning", rtStage.Status);
         Assert.Contains(report.Issues, i => i.Stage == "runtime" && i.Code == "RUNTIME_BASELINE_UNIMPLEMENTED" && i.Severity == "warning");
     }
+
+    [Fact]
+    public void StandardProfile_DowngradesAutoExploreUnimplementedToWarning_WhenBaselineHitsSameButtonPath()
+    {
+        using var scope = new TestTempScope("eraloc_te_explore_unimpl_");
+        string baseDir = scope.CreateSubDir("base");
+        string outDir = scope.CreateSubDir("out");
+
+        foreach (string dir in new[] { baseDir, outDir })
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "CSV"));
+            Directory.CreateDirectory(Path.Combine(dir, "ERB"));
+            File.WriteAllText(Path.Combine(dir, "CSV", "GameBase.csv"), "コード,1\nタイトル,TestGame\n");
+            File.WriteAllText(Path.Combine(dir, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                PRINTBUTTON "[1] Start", 1
+                PRINTL
+                INPUT
+                IF RESULT == 1
+                    THROW 未実装の命令です
+                ENDIF
+                QUIT
+                """);
+        }
+
+        var report = EraTestEngine.Run(
+            gameDir: outDir,
+            baselineDir: baseDir,
+            profile: EraTestProfile.Standard,
+            autoExploreSteps: 1);
+
+        Assert.True(report.Ok, string.Join("; ", report.Issues.Select(i => $"{i.Stage}:{i.Severity}:{i.Code}:{i.Message}")));
+        Assert.Equal(0, report.ErrorCount);
+        Assert.True(report.WarningCount >= 1);
+        var rtStage = Assert.Single(report.Stages, s => s.Stage == "runtime");
+        Assert.Equal("warning", rtStage.Status);
+        Assert.Contains(report.Issues, i => i.Stage == "runtime" && i.Code == "RUNTIME_BASELINE_UNIMPLEMENTED" && i.Severity == "warning");
+    }
 }

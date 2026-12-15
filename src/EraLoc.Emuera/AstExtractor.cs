@@ -634,9 +634,17 @@ public sealed partial class AstExtractor
             }
         }
 
-        foreach (var expr in AstDataflowAnalyzer.EnumerateArgumentExpressions(instr.Argument))
+        foreach (var expr in AstWalker.EnumerateArgumentExpressions(instr.Argument))
         {
-            CollectExpressionCallTargets(expr, targets);
+            AstWalker.WalkExpression(expr, e =>
+            {
+                if (e is SuperUserDefinedMethodTerm udm)
+                {
+                    string? callee = udm.Call?.TopLabel?.LabelName;
+                    if (!string.IsNullOrEmpty(callee))
+                        targets.Add(callee);
+                }
+            });
         }
 
         if (!string.IsNullOrWhiteSpace(rawLine))
@@ -656,51 +664,6 @@ public sealed partial class AstExtractor
         }
     }
 
-    private static void CollectExpressionCallTargets(AExpression expr, HashSet<string> targets)
-    {
-        switch (expr)
-        {
-            case SuperUserDefinedMethodTerm udm:
-                string? callee = udm.Call?.TopLabel?.LabelName;
-                if (!string.IsNullOrEmpty(callee))
-                    targets.Add(callee);
-                if (udm.Argument?.Arguments != null)
-                {
-                    foreach (var a in udm.Argument.Arguments)
-                    {
-                        if (a != null)
-                            CollectExpressionCallTargets(a, targets);
-                    }
-                }
-                break;
-
-            case StrFormTerm sf:
-                var (_, sfTerms) = AstBridge.InspectStrForm(sf.StrForm);
-                foreach (var t in sfTerms)
-                {
-                    if (t != null)
-                        CollectExpressionCallTargets(t, targets);
-                }
-                break;
-
-            case FunctionMethodTerm fm:
-                var (_, _, _, fmArgs) = AstBridge.InspectFunctionMethod(fm);
-                foreach (var a in fmArgs)
-                {
-                    if (a != null)
-                        CollectExpressionCallTargets(a, targets);
-                }
-                break;
-
-            case VariableTerm vt:
-                foreach (var a in AstBridge.InspectVariableArgs(vt))
-                {
-                    if (a != null)
-                        CollectExpressionCallTargets(a, targets);
-                }
-                break;
-        }
-    }
 
     private static (string Payload, int SpanStart, int SpanEnd) ExtractPayloadAfterKeyword(string rawLine, string keyword) =>
         EraLineSpanScanner.ExtractPayloadAfterKeyword(rawLine, keyword);
