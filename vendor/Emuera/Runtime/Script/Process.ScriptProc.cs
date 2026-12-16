@@ -25,6 +25,8 @@ internal sealed partial class Process
 			//bool sequential = state.Sequential;
 			state.ShiftNextLine();
 			//WinmmTimerから時間を取得するのはそれ自体結構なコストがかかるので10000行に一回くらいで。
+			if (MaxLineCountPerStep is int maxLines && state.lineCount >= maxLines)
+				throw new CodeEE(trerror.SelectExitInfiniteLoopMB.Text);
 			if (Config.InfiniteLoopAlertTime > 0 && (state.lineCount % 10000 == 0))
 				checkInfiniteLoop();
 			LogicalLine line = state.CurrentLine;

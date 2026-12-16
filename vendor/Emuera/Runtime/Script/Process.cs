@@ -456,6 +456,8 @@ internal sealed partial class Process(IConsoleOutput view)
 		return true;
 	}
 
+	internal int? MaxLineCountPerStep { get; set; }
+
 	public void UpdateCheckInfiniteLoopState()
 	{
 		startTime.Restart();
@@ -487,7 +489,7 @@ internal sealed partial class Process(IConsoleOutput view)
 		string text = string.Format(
 			trmb.TooLongLoop.Text,
 			currentLine.Position.Value.Filename, currentLine.Position.Value.LineNo, state.lineCount, elapsedTime);
-		if (Dialog.ShowPrompt(text, caption))
+		if (Program.AnalysisMode || Dialog.ShowPrompt(text, caption))
 		{
 			throw new CodeEE(trerror.SelectExitInfiniteLoopMB.Text);
 		}

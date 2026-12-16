@@ -741,7 +741,11 @@ public sealed partial class HeadlessRuntimeSession : IDisposable
             using var _ = _globalScope?.Enter();
             _console!.BeginNewStep();
             string? err = null;
-            bool found = _process!.CallAndRunFunction(functionName, null, onError: e => err = e);
+            int? prevMaxLines = _process!.MaxLineCountPerStep;
+            _process.MaxLineCountPerStep = 50_000;
+            try
+            {
+            bool found = _process.CallAndRunFunction(functionName, null, onError: e => err = e);
             if (!found)
                 return (false, null, 0);
 
@@ -771,6 +775,11 @@ public sealed partial class HeadlessRuntimeSession : IDisposable
             if (err == null && _console.Errors.Count > 0)
                 err = string.Join(" | ", _console.Errors);
             return (true, err, inputs);
+            }
+            finally
+            {
+                _process.MaxLineCountPerStep = prevMaxLines;
+            }
         }
     }
 
