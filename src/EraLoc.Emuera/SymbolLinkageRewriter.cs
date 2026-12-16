@@ -6,7 +6,7 @@ using EraLoc.Core.Text;
 namespace EraLoc.Emuera;
 
 internal sealed record SymbolLinkageStats(
-    int PatchedFiles,
+    IReadOnlyCollection<string> PatchedFilePaths,
     int LoweredCharaRows,
     int LoweredErbSubscripts,
     int LoweredGetnumCalls,
@@ -65,7 +65,7 @@ internal static class SymbolLinkageRewriter
         }
 
         return new SymbolLinkageStats(
-            PatchedFiles: patchedSet.Count,
+            PatchedFilePaths: patchedSet,
             LoweredCharaRows: loweredChara,
             LoweredErbSubscripts: loweredSubscripts,
             LoweredGetnumCalls: loweredGetnum,
@@ -219,7 +219,7 @@ internal static class SymbolLinkageRewriter
                 File.WriteAllText(file, string.Join(lineEnding, lines), utf8Bom);
                 lock (patchedLock)
                 {
-                    patchedSet.Add(file);
+                    patchedSet.Add(Path.GetFullPath(file));
                 }
             }
 
@@ -341,7 +341,7 @@ internal static class SymbolLinkageRewriter
             if (modified)
             {
                 File.WriteAllText(file, string.Join(lineEnding, lines), utf8Bom);
-                patchedSet.Add(file);
+                patchedSet.Add(Path.GetFullPath(file));
             }
         }
         return lowered;

@@ -300,4 +300,39 @@ public sealed class NumericLoweredLinkageTests
         Assert.Contains("查找成功:0:0", output);
     }
 
+
+    [Fact]
+    public void SourceWriteBack_DeduplicatesPatchedFiles_AndWarnsWhenPersistedSitesMissing()
+    {
+        using var scope = new TestTempScope("eraloc_wb_dedup_");
+        string gameDir = Path.Combine(scope.Root, "game");
+        string outDir = Path.Combine(scope.Root, "out");
+        Directory.CreateDirectory(Path.Combine(gameDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(gameDir, "ERB"));
+
+        File.WriteAllText(Path.Combine(gameDir, "CSV", "GameBase.csv"), "コード,1\nバージョン,100\nタイトル,Test\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "CSV", "Talent.csv"), "0,処女\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "ERB", "MAIN.ERB"), "@SYSTEM_TITLE\nPRINTL テスト\nIF TALENT:処女\nENDIF\n", new System.Text.UTF8Encoding(true));
+
+        var occurrences = new List<WriteBackOccurrence>
+        {
+            new("ERB/MAIN.ERB", 2, 7, 10, "テスト", "测试")
+        };
+
+        var report = new SourceWriteBack().ApplyToDirectory(
+            gameDir,
+            outDir,
+            occurrences,
+            new WriteBackOptions(CompensateAlignmentPadding: false),
+            persistedLinkageSites: null);
+
+        Assert.Equal(1, report.AppliedOccurrences);
+        Assert.Equal(1, report.LoweredErbSubscripts);
+        Assert.Equal(1, report.PatchedFiles);
+
+        string legacyDbPath = scope.DbPath;
+        using (var store = new EraLoc.Store.SqliteStore(legacyDbPath)) { }
+        var awResult = EraLoc.Host.Translation.ApplyWorkflow.Execute(gameDir, outDir + "_aw", legacyDbPath);
+        Assert.Contains(awResult.Report.Warnings, w => w.Contains("no persisted symbol linkage sites", StringComparison.OrdinalIgnoreCase));
+    }
 }
