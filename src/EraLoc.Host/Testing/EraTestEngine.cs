@@ -91,7 +91,9 @@ public static class EraTestEngine
         int autoExploreSteps = 2,
         bool includePreview = false,
         int maxWidthChars = 0,
-        Action<string>? progress = null)
+        Action<string>? progress = null,
+        int exploreShardIndex = 0,
+        int exploreShardCount = 1)
     {
         if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir))
             throw new DirectoryNotFoundException($"Game directory not found: {gameDir}");
@@ -306,7 +308,7 @@ public static class EraTestEngine
                             Hint: bi.LineText));
                         rtIssueCount++;
 
-                        if (sev == "error" && matchingCase != null)
+                        if (sev == "error" && matchingCase?.CaseId != null)
                             failedCaseMap.TryAdd(matchingCase.CaseId, matchingCase);
                     }
                 }
@@ -322,67 +324,54 @@ public static class EraTestEngine
                     }
                 }
 
-                // Auto-explore button probe from SYSTEM_TITLE in Standard/Full
+                // Screen-deduped BFS button explorer (Normal pass + Trainer-boosted pass) in Standard/Full
                 int exploreStepsExecuted = 0;
+                string sweepSummary = "";
                 if (profile != EraTestProfile.Fast && autoExploreSteps > 0)
                 {
+                    session.EnableCoverageTracking();
                     byte[] snap = session.CaptureSnapshot();
                     try
                     {
-                        var step = session.BeginTitle();
-                        var topButtons = step.Buttons
-                            .Where(b => b.IsInteger && !string.IsNullOrWhiteSpace(b.Value))
-                            .Select(b => b.Value)
-                            .Distinct()
-                            .Take(2)
-                            .ToList();
-                        if (topButtons.Count == 0 && step.IsWaitingForInput)
-                        {
-                            topButtons = ExtractBracketButtonChoices(step.OutputLines).Take(2).ToList();
-                        }
-
-                        foreach (string btnVal in topButtons)
-                        {
-                            session.RestoreSnapshot(snap);
-                            currentExploreInputs.Clear();
-                            var cur = session.BeginTitle();
-                            string nextVal = btnVal;
-                            for (int s = 0; s < autoExploreSteps && cur.IsWaitingForInput; s++)
+                        var seenBootErrors = new HashSet<string>(StringComparer.Ordinal);
+                        int bootErrors = 0;
+                        byte[]? hubSnapshot = TryBootToMainHub(
+                            session,
+                            gameDir,
+                            issues,
+                            seenBootErrors,
+                            failedExplorePaths,
+                            lines =>
                             {
-                                currentExploreInputs.Add(nextVal);
-                                cur = long.TryParse(nextVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out long n)
-                                    ? session.SendInteger(n)
-                                    : session.SendString(nextVal);
-                                exploreStepsExecuted++;
+                                if (outputPreview == null || outputPreview.Count == 0)
+                                    outputPreview = lines;
+                            },
+                            ref exploreStepsExecuted,
+                            ref bootErrors);
+                        rtIssueCount += bootErrors;
 
-                                bool stepHitUnimplemented = false;
-                                if (cur.Errors.Count > 0 && (outputPreview == null || outputPreview.Count == 0))
-                                    outputPreview = cur.OutputLines;
-
-                                foreach (string err in cur.Errors)
-                                {
-                                    if (IsUnimplementedError(err))
-                                        stepHitUnimplemented = true;
-                                    var (fPath, fLine) = TryExtractFileAndLine(gameDir, err);
-                                    issues.Add(new EraTestIssue(
-                                        Stage: "runtime",
-                                        Severity: "error",
-                                        Code: err.StartsWith("HTML_PRINT_ERROR", StringComparison.Ordinal) ? "HTML_PRINT_ERROR" : "RUNTIME_ERROR",
-                                        File: fPath,
-                                        Line: fLine,
-                                        Function: $"EXPLORE_BTN_{btnVal}_STEP_{s + 1}",
-                                        Message: err));
-                                    rtIssueCount++;
-                                }
-                                if (stepHitUnimplemented)
-                                    failedExplorePaths.Add(currentExploreInputs.ToArray());
-
-                                nextVal = cur.Buttons.FirstOrDefault(b => !string.IsNullOrWhiteSpace(b.Value))?.Value
-                                    ?? ExtractBracketButtonChoices(cur.OutputLines).FirstOrDefault()
-                                    ?? "0";
+                        HashSet<string>? priorityFuncs = null;
+                        if (dbTargets is { TranslatedErbLines.Count: > 0 })
+                        {
+                            priorityFuncs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var tl in dbTargets.TranslatedErbLines)
+                            {
+                                if (!string.IsNullOrWhiteSpace(tl.FuncName))
+                                    priorityFuncs.Add(tl.FuncName.TrimStart('@'));
                             }
-                            currentExploreInputs.Clear();
                         }
+
+                        int sweepCap = profile == EraTestProfile.Full ? 0 : Math.Max(2000, priorityFuncs?.Count ?? 0);
+                        var sweepStats = SweepUncoveredFunctionsOnBase(
+                            session,
+                            hubSnapshot,
+                            exploreShardIndex,
+                            exploreShardCount,
+                            priorityFuncs,
+                            sweepCap,
+                            issues);
+                        rtIssueCount += sweepStats.IssuesAdded;
+                        sweepSummary = $" + Base sweep: {sweepStats.CoveredFuncs}/{sweepStats.TotalFuncs} funcs ({sweepStats.CoveragePct:F1}%, {sweepStats.LinesCovered} lines, {sweepStats.Attempted} swept, {sweepStats.IssuesAdded} real issues).";
                     }
                     finally
                     {
@@ -403,9 +392,13 @@ public static class EraTestEngine
                     int totalTr = dbTargets.TranslatedErbLines.Count;
                     int uncoveredTr = 0;
                     var samples = new List<UncoveredTranslatedSample>();
+                    bool useSessionCov = autoExploreSteps > 0;
                     foreach (var tl in dbTargets.TranslatedErbLines)
                     {
-                        if (uncoveredSet.Contains((tl.RelFile, tl.LineNo)))
+                        bool isUncovered = useSessionCov
+                            ? !session.IsLineCovered(tl.RelFile, tl.LineNo)
+                            : uncoveredSet.Contains((tl.RelFile, tl.LineNo));
+                        if (isUncovered)
                         {
                             uncoveredTr++;
                             if (samples.Count < 15)
@@ -436,7 +429,7 @@ public static class EraTestEngine
                         Status: rtOk ? "passed" : "failed",
                         ElapsedMs: Math.Round(rtSw.Elapsed.TotalMilliseconds, 1),
                         IssueCount: rtIssueCount,
-                        Summary: $"Ran {batchReport.TotalCases} cases ({batchReport.PassedCases} passed, {batchReport.FailedCases} failed) + {exploreStepsExecuted} auto-explore steps."));
+                        Summary: $"Ran {batchReport.TotalCases} cases ({batchReport.PassedCases} passed, {batchReport.FailedCases} failed) + {exploreStepsExecuted} boot steps.{sweepSummary}"));
                 }
             }
             }
@@ -626,6 +619,7 @@ public static class EraTestEngine
 
         if (!string.IsNullOrWhiteSpace(baselineDir))
         {
+            // Fallback for legacy DBs without baseline_diagnostics: parse baseline once and diff against runtime init diagnostics
             var baseReport = verifier.Verify(baselineDir);
             var fallbackBaseline = baseReport.SampleDiagnostics
                 .Select(d => new BaselineDiagnostic(d.Level, NormalizeDiagRel(d.File, baselineDir), d.Line, d.Message))
@@ -851,6 +845,296 @@ public static class EraTestEngine
         return int.TryParse(m.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int lineNo)
             ? (rel, lineNo)
             : (rel, null);
+    }
+
+    private readonly record struct BfsExploreStats(int StepsExecuted, int UniqueScreens, int ErrorsAdded);
+
+    private static byte[]? TryBootToMainHub(
+        HeadlessRuntimeSession session,
+        string gameDir,
+        List<EraTestIssue> issues,
+        HashSet<string> seenErrors,
+        List<IReadOnlyList<string>> failedExplorePaths,
+        Action<IReadOnlyList<string>> onFirstFailureOutput,
+        ref int stepsExecuted,
+        ref int errorsAdded)
+    {
+        var cur = session.BeginTitle();
+        var bootPath = new List<string>();
+        var visitCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        for (int stepIdx = 0; stepIdx < 24; stepIdx++)
+        {
+            if (cur.Errors.Count > 0)
+            {
+                onFirstFailureOutput(cur.OutputLines);
+                string pathLabel = bootPath.Count == 0 ? "SYSTEM_TITLE" : string.Join("->", bootPath);
+                bool hitUnimpl = false;
+                foreach (string err in cur.Errors)
+                {
+                    if (IsUnimplementedError(err))
+                        hitUnimpl = true;
+                    if (seenErrors.Add(err))
+                    {
+                        var (fPath, fLine) = TryExtractFileAndLine(gameDir, err);
+                        issues.Add(new EraTestIssue(
+                            Stage: "runtime",
+                            Severity: "error",
+                            Code: err.StartsWith("HTML_PRINT_ERROR", StringComparison.Ordinal) ? "HTML_PRINT_ERROR" : "RUNTIME_ERROR",
+                            File: fPath,
+                            Line: fLine,
+                            Function: $"BOOT[{pathLabel}]",
+                            Message: err));
+                        errorsAdded++;
+                    }
+                }
+                if (hitUnimpl)
+                    failedExplorePaths.Add(bootPath.ToArray());
+                return null;
+            }
+
+            if (session.IsAtShopMenu)
+                return session.CaptureFullGameSnapshot();
+
+            if (!cur.IsWaitingForInput)
+                return null;
+
+            var choices = ExtractExploreChoices(cur);
+            string sig = BuildScreenSignature(cur, choices);
+            visitCounts.TryGetValue(sig, out int vc);
+            visitCounts[sig] = vc + 1;
+
+            string nextInp = PickSmartBootChoice(cur, choices, stepIdx, vc);
+            bootPath.Add(nextInp);
+
+            bool expectString = cur.PendingInputType is "StrValue" or "StrButton";
+            cur = !expectString && long.TryParse(nextInp, NumberStyles.Integer, CultureInfo.InvariantCulture, out long n)
+                ? session.SendInteger(n)
+                : session.SendString(nextInp);
+            stepsExecuted++;
+        }
+
+        return session.IsAtShopMenu ? session.CaptureFullGameSnapshot() : null;
+    }
+
+    private static string PickSmartBootChoice(HeadlessStepResult step, IReadOnlyList<string> choices, int stepIdx, int visitCount)
+    {
+        if (step.PendingInputType == "PrimitiveMouseKey")
+            return "0";
+
+        if (stepIdx <= 1 && choices.Contains("0", StringComparer.Ordinal))
+            return "0";
+
+        static bool IsBackOrCancel(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string t = text.Trim();
+            return t.Contains("戻る", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("返回", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("キャンセル", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("取消", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("NO", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("いいえ", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("否", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("閉じる", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("勢力情報", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool IsConfirmOrStart(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string t = text.Trim();
+            return t.Contains("決定", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("確定", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("完了", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("開始", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("决定", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("确定", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("完成", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("开始", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("はい", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("YES", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("クイック", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("ランダム", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("随机", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("この勢力", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("このシナリオ", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (visitCount >= 1)
+        {
+            foreach (var btn in step.Buttons)
+            {
+                if (!string.IsNullOrWhiteSpace(btn.Value) && !IsUnsafeExploreButtonText(btn.Text) && IsBackOrCancel(btn.Text))
+                    return btn.Value;
+            }
+            if (choices.Count > 0)
+                return choices[(choices.Count - 1 - ((visitCount - 1) % choices.Count)) % choices.Count];
+        }
+
+        // 1. Prefer explicit confirm/start/yes/random buttons
+        foreach (var btn in step.Buttons)
+        {
+            if (!string.IsNullOrWhiteSpace(btn.Value) && !IsUnsafeExploreButtonText(btn.Text) && IsConfirmOrStart(btn.Text))
+                return btn.Value;
+        }
+
+        // 2. Otherwise pick first non-cancel button
+        var nonCancel = step.Buttons
+            .Where(b => !string.IsNullOrWhiteSpace(b.Value) && !IsUnsafeExploreButtonText(b.Text) && !IsBackOrCancel(b.Text))
+            .Select(b => b.Value)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        if (nonCancel.Count > 0)
+            return nonCancel[0];
+
+        return choices.Count > 0 ? choices[0] : "0";
+    }
+
+    private sealed record BaseSweepStats(int TotalFuncs, int CoveredFuncs, int LinesCovered, double CoveragePct, int Attempted, int IssuesAdded);
+
+    private static BaseSweepStats SweepUncoveredFunctionsOnBase(
+        HeadlessRuntimeSession session,
+        byte[]? hubSnapshot,
+        int shardIndex,
+        int shardCount,
+        HashSet<string>? priorityFunctions,
+        int maxFuncsToSweep,
+        List<EraTestIssue> issues)
+    {
+        if (hubSnapshot != null)
+            session.RestoreFullGameSnapshotToShop(hubSnapshot);
+        session.ApplyTrainerBoost();
+        byte[] varSnap = session.CaptureSnapshot();
+
+        var allFuncs = session.GetAllNonEventFunctions();
+        int totalFuncs = allFuncs.Count;
+        int normalizedShardCount = Math.Max(1, shardCount);
+        int normalizedShardIndex = Math.Clamp(shardIndex, 0, normalizedShardCount - 1);
+
+        IReadOnlyList<string> orderedFuncs = allFuncs;
+        if (priorityFunctions is { Count: > 0 })
+        {
+            var prioritized = new List<string>(totalFuncs);
+            var rest = new List<string>(totalFuncs);
+            foreach (string f in allFuncs)
+            {
+                if (priorityFunctions.Contains(f))
+                    prioritized.Add(f);
+                else
+                    rest.Add(f);
+            }
+            prioritized.AddRange(rest);
+            orderedFuncs = prioritized;
+        }
+
+        int attempted = 0;
+        int issuesAdded = 0;
+        var seenErrors = new HashSet<string>(StringComparer.Ordinal);
+
+        for (int i = 0; i < orderedFuncs.Count; i++)
+        {
+            if (maxFuncsToSweep > 0 && attempted >= maxFuncsToSweep)
+                break;
+            if (i % normalizedShardCount != normalizedShardIndex)
+                continue;
+
+            string fn = orderedFuncs[i];
+            if (session.IsFunctionCovered(fn))
+                continue;
+
+            attempted++;
+            var (found, err, _) = session.InvokeFunctionAuto(fn, maxInputSteps: 2);
+            if (!found)
+                continue;
+
+            if (err != null)
+            {
+                bool isCallerArgNoise =
+                    err.Contains("参照型変数", StringComparison.Ordinal)
+                    || err.Contains("RANDの引数", StringComparison.Ordinal)
+                    || err.Contains("関数の終端でエラー", StringComparison.Ordinal);
+
+                if (!isCallerArgNoise && seenErrors.Add(err))
+                {
+                    issuesAdded++;
+                    issues.Add(new EraTestIssue(
+                        Severity: "warning",
+                        Stage: "runtime",
+                        Code: "BASE_SWEEP_RUNTIME_ERROR",
+                        File: null,
+                        Line: null,
+                        Function: $"@{fn}",
+                        Message: $"[BASE_SWEEP @{fn}] {err}"));
+                }
+
+                session.RestoreSnapshot(varSnap);
+                session.ApplyTrainerBoost();
+            }
+            else if (attempted % 100 == 0)
+            {
+                session.RestoreSnapshot(varSnap);
+                session.ApplyTrainerBoost();
+            }
+        }
+
+        int coveredFuncs = session.CoveredFunctionCount;
+        int coveredLines = session.CoveredLineCount;
+        double pct = totalFuncs > 0 ? coveredFuncs * 100.0 / totalFuncs : 0.0;
+        return new BaseSweepStats(totalFuncs, coveredFuncs, coveredLines, pct, attempted, issuesAdded);
+    }
+
+    private static List<string> ExtractExploreChoices(HeadlessStepResult step)
+    {
+        var choices = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var btn in step.Buttons)
+        {
+            if (string.IsNullOrWhiteSpace(btn.Value))
+                continue;
+            if (IsUnsafeExploreButtonText(btn.Text))
+                continue;
+            if (seen.Add(btn.Value))
+                choices.Add(btn.Value);
+        }
+
+        if (choices.Count == 0)
+        {
+            foreach (string val in ExtractBracketButtonChoices(step.OutputLines))
+            {
+                if (seen.Add(val))
+                    choices.Add(val);
+            }
+        }
+        return choices;
+    }
+
+    private static bool IsUnsafeExploreButtonText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string t = text.Trim();
+        return t.Contains("ロード", StringComparison.OrdinalIgnoreCase)
+            || t.Contains("セーブ", StringComparison.OrdinalIgnoreCase)
+            || t.Contains("読み込", StringComparison.OrdinalIgnoreCase)
+            || t.Contains("保存", StringComparison.OrdinalIgnoreCase)
+            || t.Contains("读档", StringComparison.OrdinalIgnoreCase)
+            || t.Contains("存档", StringComparison.OrdinalIgnoreCase)
+            || t.Contains("終了", StringComparison.OrdinalIgnoreCase)
+            || t.Contains("退出", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("LOAD", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("SAVE", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("QUIT", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("EXIT", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string BuildScreenSignature(HeadlessStepResult step, IReadOnlyList<string> choices)
+    {
+        string btnPart = string.Join(",", choices);
+        string textPart = string.Join("\n", step.OutputLines
+            .Where(l => !string.IsNullOrWhiteSpace(l))
+            .Select(l => l.Trim()));
+        return $"{step.PendingInputType}|{btnPart}|{textPart.GetHashCode(StringComparison.Ordinal)}|{textPart.Length}";
     }
 
     private static readonly Regex BracketBtnRegex =
