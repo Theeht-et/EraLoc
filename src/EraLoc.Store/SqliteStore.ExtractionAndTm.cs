@@ -167,6 +167,51 @@ public sealed partial class SqliteStore
             metaCmd.ExecuteNonQuery();
         }
 
+        if (bundle.SymbolLinkageSites is not null)
+        {
+            using (var delSls = _conn.CreateCommand())
+            {
+                delSls.Transaction = tx;
+                delSls.CommandText = "DELETE FROM symbol_linkage_sites;";
+                delSls.ExecuteNonQuery();
+            }
+
+            using (var slsCmd = _conn.CreateCommand())
+            {
+                slsCmd.Transaction = tx;
+                slsCmd.CommandText = """
+                    INSERT INTO symbol_linkage_sites(rel_file, line_no, kind, target_key, original_text, allow_unquoted)
+                    VALUES ($rf, $ln, $k, $tk, $ot, $au);
+                    """;
+                var pRf = slsCmd.Parameters.Add("$rf", SqliteType.Text);
+                var pLn = slsCmd.Parameters.Add("$ln", SqliteType.Integer);
+                var pK = slsCmd.Parameters.Add("$k", SqliteType.Integer);
+                var pTk = slsCmd.Parameters.Add("$tk", SqliteType.Text);
+                var pOt = slsCmd.Parameters.Add("$ot", SqliteType.Text);
+                var pAu = slsCmd.Parameters.Add("$au", SqliteType.Integer);
+
+                foreach (var site in bundle.SymbolLinkageSites)
+                {
+                    pRf.Value = site.RelFile;
+                    pLn.Value = site.LineNo;
+                    pK.Value = (int)site.Kind;
+                    pTk.Value = site.TargetKey;
+                    pOt.Value = (object?)site.OriginalText ?? DBNull.Value;
+                    pAu.Value = site.AllowUnquotedAssign ? 1 : 0;
+                    slsCmd.ExecuteNonQuery();
+                }
+            }
+
+            using var slsMetaCmd = _conn.CreateCommand();
+            slsMetaCmd.Transaction = tx;
+            slsMetaCmd.CommandText = """
+                INSERT INTO meta(key, value)
+                VALUES ('symbol_linkage_persisted', '1')
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                """;
+            slsMetaCmd.ExecuteNonQuery();
+        }
+
         tx.Commit();
 
         var distinctNewItems = new Dictionary<string, ExtractedItem>(StringComparer.Ordinal);
@@ -370,4 +415,35 @@ public sealed partial class SqliteStore
         tableName = prefix;
         return true;
     }
+
+    public bool HasPersistedSymbolLinkageSites()
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT value FROM meta WHERE key = 'symbol_linkage_persisted' LIMIT 1;";
+        return string.Equals(cmd.ExecuteScalar() as string, "1", StringComparison.Ordinal);
+    }
+
+    public IReadOnlyList<SymbolLinkageSite> GetSymbolLinkageSites()
+    {
+        var list = new List<SymbolLinkageSite>();
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT rel_file, line_no, kind, target_key, original_text, allow_unquoted
+            FROM symbol_linkage_sites
+            ORDER BY rel_file, line_no, id;
+            """;
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new SymbolLinkageSite(
+                RelFile: r.GetString(0),
+                LineNo: r.GetInt32(1),
+                Kind: (SymbolLinkageKind)r.GetInt32(2),
+                TargetKey: r.GetString(3),
+                OriginalText: r.IsDBNull(4) ? null : r.GetString(4),
+                AllowUnquotedAssign: r.GetInt32(5) != 0));
+        }
+        return list;
+    }
+
 }

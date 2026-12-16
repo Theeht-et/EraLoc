@@ -94,6 +94,18 @@ public sealed partial class SqliteStore : IDisposable
             CREATE INDEX IF NOT EXISTS idx_ir_batches_status ON ir_batches(status, leased_until);
             CREATE INDEX IF NOT EXISTS idx_ir_batch_items_hash ON ir_batch_items(text_hash);
 
+            CREATE TABLE IF NOT EXISTS symbol_linkage_sites (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                rel_file       TEXT NOT NULL,
+                line_no        INTEGER NOT NULL,
+                kind           INTEGER NOT NULL,
+                target_key     TEXT NOT NULL,
+                original_text  TEXT,
+                allow_unquoted INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sls_file ON symbol_linkage_sites(rel_file, line_no);
+
             CREATE TABLE IF NOT EXISTS meta (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL

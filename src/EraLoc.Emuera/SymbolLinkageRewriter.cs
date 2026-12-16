@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using EraLoc.Core.Models;
 using EraLoc.Core.Text;
 
 namespace EraLoc.Emuera;
@@ -19,7 +20,7 @@ internal sealed record SymbolLinkageStats(
 /// </summary>
 internal static class SymbolLinkageRewriter
 {
-    public static SymbolLinkageStats Apply(string srcGameDir, string outDir, List<string> warnings, Action<string>? progress = null)
+    public static SymbolLinkageStats Apply(string srcGameDir, string outDir, List<string> warnings, Action<string>? progress = null, IReadOnlyList<SymbolLinkageSite>? persistedSites = null)
     {
         string srcCsv = EraTextUtils.ResolveSubDir(srcGameDir, "CSV");
         string outCsv = EraTextUtils.ResolveSubDir(outDir, "CSV");
@@ -42,12 +43,26 @@ internal static class SymbolLinkageRewriter
 
         if (Directory.Exists(outErb) && (registry.AllVars.Count > 0 || registry.TableToOrigToTrans.Count > 0))
         {
-            progress?.Invoke("[apply] 3/3 Collecting AST symbol linkage plans...");
-            var (astInspected, linePlans) = SymbolLinkagePlanner.CollectAstLinePlans(
-                srcGameDir, srcErb, registry.AllVars, registry.TableToOrigToTrans, warnings);
+            bool astInspected;
+            Dictionary<(string RelFile, int LineNo), LineRewritePlan> linePlans;
+            bool targetedOnly = false;
+            if (persistedSites != null)
+            {
+                progress?.Invoke($"[apply] 3/3 Using {persistedSites.Count} persisted symbol linkage sites (zero re-parse)...");
+                astInspected = true;
+                targetedOnly = true;
+                linePlans = new Dictionary<(string RelFile, int LineNo), LineRewritePlan>();
+                SymbolLinkagePlanner.BuildPlansFromSites(persistedSites, registry.TableToOrigToTrans, linePlans, warnings);
+            }
+            else
+            {
+                progress?.Invoke("[apply] 3/3 Collecting AST symbol linkage plans...");
+                (astInspected, linePlans) = SymbolLinkagePlanner.CollectAstLinePlans(
+                    srcGameDir, srcErb, registry.AllVars, registry.TableToOrigToTrans, warnings);
+            }
 
             (loweredSubscripts, loweredGetnum, syncedComparisons) = RewriteErbAndErhFiles(
-                outErb, registry.AllVars, registry.ErdToIndex.Keys, astInspected, linePlans, utf8Bom, patchedSet, progress);
+                outErb, registry.AllVars, registry.ErdToIndex.Keys, astInspected, linePlans, utf8Bom, patchedSet, progress, targetedOnly);
         }
 
         return new SymbolLinkageStats(
@@ -66,7 +81,8 @@ internal static class SymbolLinkageRewriter
         Dictionary<(string RelFile, int LineNo), LineRewritePlan> linePlans,
         Encoding utf8Bom,
         HashSet<string> patchedSet,
-        Action<string>? progress = null)
+        Action<string>? progress = null,
+        bool targetedOnly = false)
     {
         int totalSubscripts = 0;
         int totalGetnums = 0;
@@ -83,7 +99,18 @@ internal static class SymbolLinkageRewriter
             ? new Regex($@"(?<![A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff])({varAlternation})\s*:(\s*(?:(?:[A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff]*\((?:[^()\r\n]+|(?<o>\()|(?<-o>\)))+(?(o)(?!))\)|[^:\s(),+\-*/=<>!&|""'@%{{}}]+?)\s*:\s*)?)([^\s:(),+\-*/=<>!&|""'\[\]{{}}%\\]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)
             : null;
 
-        var files = EnumerateErbAndErh(outErb).ToList();
+        var linesByFile = targetedOnly
+            ? linePlans.Keys
+                .GroupBy(k => k.RelFile, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Select(k => k.LineNo).OrderBy(n => n).ToArray(), StringComparer.OrdinalIgnoreCase)
+            : null;
+        var files = targetedOnly
+            ? linesByFile!.Keys
+                .Select(rel => EraTextUtils.ResolveCaseInsensitivePath(outErb, rel))
+                .Where(p => !string.IsNullOrEmpty(p) && File.Exists(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList()
+            : EnumerateErbAndErh(outErb).ToList();
         int totalFiles = files.Count;
         int processedFiles = 0;
         var patchedLock = new object();
@@ -103,8 +130,15 @@ internal static class SymbolLinkageRewriter
             int fileGetnums = 0;
             int fileComparisons = 0;
 
-            for (int i = 0; i < lines.Length; i++)
+            int[]? targetIndices = (targetedOnly && linesByFile != null && linesByFile.TryGetValue(rel, out var hitLines))
+                ? hitLines
+                : null;
+            int loopCount = targetIndices?.Length ?? lines.Length;
+            for (int idxPos = 0; idxPos < loopCount; idxPos++)
             {
+                int i = targetIndices != null ? targetIndices[idxPos] - 1 : idxPos;
+                if (i < 0 || i >= lines.Length)
+                    continue;
                 string origLine = lines[i];
                 string trimmed = origLine.Trim();
                 if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';'))
@@ -149,6 +183,7 @@ internal static class SymbolLinkageRewriter
                             string newMid = string.IsNullOrEmpty(mid) ? mid : ReplaceColons(mid);
 
                             bool varAllowed = !astInspected || isErh ||
+                                (plan?.SubscriptVars.Contains("*") ?? false) ||
                                 (plan?.SubscriptVars.Contains(vn) ?? false) ||
                                 erdVarSet.Contains(vn);
 

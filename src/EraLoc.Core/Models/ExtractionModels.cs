@@ -1,5 +1,22 @@
 namespace EraLoc.Core.Models;
 
+public enum SymbolLinkageKind
+{
+    Subscript = 0,
+    Getnum = 1,
+    LogicSync = 2,
+    DynamicWarning = 3
+}
+
+public sealed record SymbolLinkageSite(
+    string RelFile,
+    int LineNo,
+    SymbolLinkageKind Kind,
+    string TargetKey,
+    string? OriginalText = null,
+    bool AllowUnquotedAssign = false
+);
+
 public sealed record ExtractedFunction(
     string FuncName,
     string RelFile,
@@ -48,7 +65,8 @@ public sealed record ExtractionDiagnostics(
 public sealed record ExtractionBundle(
     IReadOnlyList<ExtractedFunction> Functions,
     IReadOnlyList<ExtractedItem> Items,
-    ExtractionDiagnostics? Diagnostics = null
+    ExtractionDiagnostics? Diagnostics = null,
+    IReadOnlyList<SymbolLinkageSite>? SymbolLinkageSites = null
 );
 
 public sealed record TmCandidate(
