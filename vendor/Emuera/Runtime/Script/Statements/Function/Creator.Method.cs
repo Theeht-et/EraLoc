@@ -4579,11 +4579,43 @@ internal static partial class FunctionMethodCreator
 				case StrFormType.Lower:
 					return str.ToLower();
 				case StrFormType.Half:
-					return Microsoft.VisualBasic.Strings.StrConv(str, Microsoft.VisualBasic.VbStrConv.Narrow, Config.Language);
+					return ToHalfWidthManaged(str);
 				case StrFormType.Full:
-					return Microsoft.VisualBasic.Strings.StrConv(str, Microsoft.VisualBasic.VbStrConv.Wide, Config.Language);
+					return ToFullWidthManaged(str);
 			}
 			return "";
+		}
+
+		private static string ToHalfWidthManaged(string input)
+		{
+			Span<char> buf = input.Length <= 512 ? stackalloc char[input.Length] : new char[input.Length];
+			for (int i = 0; i < input.Length; i++)
+			{
+				char ch = input[i];
+				if (ch == '\u3000')
+					buf[i] = ' ';
+				else if (ch >= '\uFF01' && ch <= '\uFF5E')
+					buf[i] = (char)(ch - 0xFEE0);
+				else
+					buf[i] = ch;
+			}
+			return new string(buf);
+		}
+
+		private static string ToFullWidthManaged(string input)
+		{
+			Span<char> buf = input.Length <= 512 ? stackalloc char[input.Length] : new char[input.Length];
+			for (int i = 0; i < input.Length; i++)
+			{
+				char ch = input[i];
+				if (ch == ' ')
+					buf[i] = '\u3000';
+				else if (ch >= '!' && ch <= '~')
+					buf[i] = (char)(ch + 0xFEE0);
+				else
+					buf[i] = ch;
+			}
+			return new string(buf);
 		}
 	}
 
@@ -5990,6 +6022,8 @@ internal static partial class FunctionMethodCreator
 		}
 		public override long GetIntValue(ExpressionMediator exm, List<AExpression> arguments)
 		{
+			if (!OperatingSystem.IsWindows() && GlobalStatic.Console is MinorShift.Emuera.Headless.HeadlessRuntimeConsole)
+				return 0;
 			if (Config.TextDrawingMode == TextDrawingMode.WINAPI)
 				// throw new CodeEE(string.Format(Properties.Resources.RuntimeErrMesMethodGDIPLUSOnly, Name));
 				throw new CodeEE(string.Format(trerror.GDIPlusOnly.Text, Name));
