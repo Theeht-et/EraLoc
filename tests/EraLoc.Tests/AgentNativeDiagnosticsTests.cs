@@ -10,6 +10,7 @@ using MinorShift.Emuera.Headless;
 
 namespace EraLoc.Tests;
 
+[Collection("EmueraEngine")]
 public sealed class AgentNativeDiagnosticsTests
 {
     [Fact]
