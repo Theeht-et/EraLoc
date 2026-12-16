@@ -20,7 +20,7 @@ internal sealed class LineRewritePlan
 /// <summary>
 /// AST 驱动的符号联动计划收集器：
 /// 在 init 单次 Emuera 解析中一次性收集全部 5 类符号联动点（下标、GETNUM、内置/自定义查找与 CSV 返回比对、*NAME/CSTR 逻辑同步、动态告警）
-/// 以及 .erh 头文件位点，并持久化到 SQLite；同时也保留兼容旧库的回退入口。
+/// 以及 .erh 头文件位点，并持久化到 SQLite。
 /// </summary>
 internal static class SymbolLinkagePlanner
 {
@@ -380,34 +380,6 @@ internal static class SymbolLinkagePlanner
         }
 
         return sites;
-    }
-
-    public static (bool AstInspected, Dictionary<(string RelFile, int LineNo), LineRewritePlan> Plans) CollectAstLinePlans(
-        string srcGameDir,
-        string srcErb,
-        Dictionary<string, Dictionary<string, int>> allVars,
-        Dictionary<string, Dictionary<string, string>> tableToOrigToTrans,
-        List<string> warnings)
-    {
-        var plans = new Dictionary<(string RelFile, int LineNo), LineRewritePlan>();
-        bool inspected = false;
-
-        EmueraAnalyzer.AnalyzeAndInspect(srcGameDir, (_, _, labelDic, _) =>
-        {
-            if (labelDic == null)
-                return;
-
-            var allLabels = labelDic.GetAllLabels(false);
-            if (allLabels.Count == 0)
-                return;
-
-            inspected = true;
-            var knownVars = new HashSet<string>(allVars.Keys, StringComparer.OrdinalIgnoreCase);
-            var sites = CollectSitesFromLoadedAst(srcErb, allLabels, knownVars);
-            BuildPlansFromSites(sites, tableToOrigToTrans, plans, warnings);
-        });
-
-        return (inspected, plans);
     }
 
     internal static void BuildPlansFromSites(

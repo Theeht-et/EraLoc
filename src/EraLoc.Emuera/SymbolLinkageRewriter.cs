@@ -56,9 +56,8 @@ internal static class SymbolLinkageRewriter
             }
             else
             {
-                progress?.Invoke("[apply] 3/3 Collecting AST symbol linkage plans...");
-                (astInspected, linePlans) = SymbolLinkagePlanner.CollectAstLinePlans(
-                    srcGameDir, srcErb, registry.AllVars, registry.TableToOrigToTrans, warnings);
+                astInspected = false;
+                linePlans = new Dictionary<(string RelFile, int LineNo), LineRewritePlan>();
             }
 
             (loweredSubscripts, loweredGetnum, syncedComparisons) = RewriteErbAndErhFiles(
