@@ -20,7 +20,7 @@ internal sealed record SymbolLinkageStats(
 /// </summary>
 internal static class SymbolLinkageRewriter
 {
-    public static SymbolLinkageStats Apply(string srcGameDir, string outDir, List<string> warnings, Action<string>? progress = null, IReadOnlyList<SymbolLinkageSite>? persistedSites = null)
+    public static SymbolLinkageStats Apply(string srcGameDir, string outDir, List<string> warnings, Action<string>? progress = null, IReadOnlyList<SymbolLinkageSite>? persistedSites = null, IReadOnlyDictionary<string, string>? preloadedOutTexts = null)
     {
         string srcCsv = EraTextUtils.ResolveSubDir(srcGameDir, "CSV");
         string outCsv = EraTextUtils.ResolveSubDir(outDir, "CSV");
@@ -38,7 +38,7 @@ internal static class SymbolLinkageRewriter
 
         if (Directory.Exists(outCsv))
         {
-            loweredChara = LowerCharaFiles(outCsv, registry.VarToIndex, utf8Bom, patchedSet);
+            loweredChara = LowerCharaFiles(outCsv, registry.VarToIndex, utf8Bom, patchedSet, preloadedOutTexts);
         }
 
         if (Directory.Exists(outErb) && (registry.AllVars.Count > 0 || registry.TableToOrigToTrans.Count > 0))
@@ -61,7 +61,7 @@ internal static class SymbolLinkageRewriter
             }
 
             (loweredSubscripts, loweredGetnum, syncedComparisons) = RewriteErbAndErhFiles(
-                outErb, registry.AllVars, registry.ErdToIndex.Keys, astInspected, linePlans, utf8Bom, patchedSet, progress, targetedOnly);
+                outErb, registry.AllVars, registry.ErdToIndex.Keys, astInspected, linePlans, utf8Bom, patchedSet, progress, targetedOnly, preloadedOutTexts);
         }
 
         return new SymbolLinkageStats(
@@ -81,7 +81,8 @@ internal static class SymbolLinkageRewriter
         Encoding utf8Bom,
         HashSet<string> patchedSet,
         Action<string>? progress = null,
-        bool targetedOnly = false)
+        bool targetedOnly = false,
+        IReadOnlyDictionary<string, string>? preloadedOutTexts = null)
     {
         int totalSubscripts = 0;
         int totalGetnums = 0;
@@ -121,7 +122,9 @@ internal static class SymbolLinkageRewriter
         {
             bool isErh = file.EndsWith(".erh", StringComparison.OrdinalIgnoreCase);
             string rel = Path.GetRelativePath(outErb, file).Replace('\\', '/').ToLowerInvariant();
-            string rawText = EraTextUtils.ReadGameText(file);
+            string rawText = preloadedOutTexts != null && preloadedOutTexts.TryGetValue(Path.GetFullPath(file), out string? cachedText)
+                ? cachedText
+                : EraTextUtils.ReadGameText(file);
             string lineEnding = rawText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
             string[] lines = rawText.Replace("\r\n", "\n").Split('\n');
             bool modified = false;
@@ -298,12 +301,15 @@ internal static class SymbolLinkageRewriter
         string outCsv,
         Dictionary<string, Dictionary<string, int>> varToIndex,
         Encoding utf8Bom,
-        HashSet<string> patchedSet)
+        HashSet<string> patchedSet,
+        IReadOnlyDictionary<string, string>? preloadedOutTexts = null)
     {
         int lowered = 0;
         foreach (string file in Directory.EnumerateFiles(outCsv, "*.csv", SearchOption.AllDirectories).Where(EraTextUtils.IsCharaCsvPath))
         {
-            string rawText = EraTextUtils.ReadGameText(file);
+            string rawText = preloadedOutTexts != null && preloadedOutTexts.TryGetValue(Path.GetFullPath(file), out string? cachedText)
+                ? cachedText
+                : EraTextUtils.ReadGameText(file);
             string lineEnding = rawText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
             string[] lines = rawText.Replace("\r\n", "\n").Split('\n');
             bool modified = false;

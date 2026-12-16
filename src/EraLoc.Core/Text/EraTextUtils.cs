@@ -1,13 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Text.Unicode;
 using EraLoc.Core.Models;
 
 namespace EraLoc.Core.Text;
 
 public static partial class EraTextUtils
 {
-    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     static EraTextUtils()
     {
@@ -38,14 +38,9 @@ public static partial class EraTextUtils
         {
             return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
         }
-        try
-        {
-            return StrictUtf8.GetString(bytes);
-        }
-        catch (DecoderFallbackException)
-        {
-            return Encoding.GetEncoding(932).GetString(bytes);
-        }
+        return Utf8.IsValid(bytes)
+            ? Encoding.UTF8.GetString(bytes)
+            : Encoding.GetEncoding(932).GetString(bytes);
     }
 
     public static string[] ReadGameLines(string path) =>
