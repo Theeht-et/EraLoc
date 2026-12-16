@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Text;
 
@@ -15,7 +15,7 @@ public static class EncodingHandler
 	{
 		try
 		{
-			using var file = File.Open(filePath, FileMode.Open);
+			using var file = File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
 			Span<byte> bom = stackalloc byte[3];
 			_ = file.Read(bom);
 			file.Close();

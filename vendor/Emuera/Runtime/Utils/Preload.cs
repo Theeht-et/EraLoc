@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -21,7 +21,7 @@ static partial class Preload
 	{
 		try
 		{
-			using var file = File.Open(path, FileMode.Open);
+			using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
 			Span<byte> bom = stackalloc byte[3];
 			_ = file.Read(bom);
 			file.Close();

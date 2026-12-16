@@ -52,6 +52,8 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
     public List<string> Lines { get; } = [];
     public List<HeadlessButton> Buttons { get; } = [];
     public List<string> Errors { get; } = [];
+    public List<MinorShift.Emuera.Analysis.Diagnostic> InitDiagnostics { get; } = [];
+    private bool _collectingInitDiagnostics = true;
     public List<string> HtmlIslands { get; } = [];
     public InputRequest? PendingInput { get; private set; }
     public int WaitCount { get; private set; }
@@ -96,6 +98,7 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
 
     public void BeginNewStep()
     {
+        _collectingInitDiagnostics = false;
         Lines.Clear();
         Buttons.Clear();
         Errors.Clear();
@@ -146,7 +149,12 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
 
     public void PrintError(string str)
     {
-        if (!string.IsNullOrEmpty(str)) Errors.Add(str);
+        if (!string.IsNullOrEmpty(str))
+        {
+            Errors.Add(str);
+            if (_collectingInitDiagnostics)
+                InitDiagnostics.Add(new MinorShift.Emuera.Analysis.Diagnostic { Level = 3, File = null, Line = 0, Message = str });
+        }
     }
 
     public void PrintSystemLine(string str)
@@ -156,12 +164,16 @@ internal sealed class HeadlessRuntimeConsole : IConsoleOutput
 
     public void PrintWarning(string str, ScriptPosition? position, int level)
     {
+        if (_collectingInitDiagnostics && level >= 1)
+            InitDiagnostics.Add(new MinorShift.Emuera.Analysis.Diagnostic { Level = level, File = position?.Filename, Line = position?.LineNo ?? 0, Message = str });
         if (level >= 2)
             Errors.Add($"L{level} {position?.Filename}:{position?.LineNo} {str}");
     }
 
     public void PrintErrorButton(string str, ScriptPosition? pos, int level = 0)
     {
+        if (_collectingInitDiagnostics && level >= 1)
+            InitDiagnostics.Add(new MinorShift.Emuera.Analysis.Diagnostic { Level = level, File = pos?.Filename, Line = pos?.LineNo ?? 0, Message = str });
         Errors.Add($"ERRBTN L{level} {pos?.Filename}:{pos?.LineNo} {str}");
     }
 
@@ -551,7 +563,251 @@ public sealed partial class HeadlessRuntimeSession : IDisposable
         }
     }
 
+    public bool IsAtShopMenu
+    {
+        get
+        {
+            if (!_initialized || _process == null) return false;
+            return _process.IsAtShopWaitInput();
+        }
+    }
+
+    public HeadlessStepResult RestoreFullGameSnapshotToShop(byte[] snapshot)
+    {
+        EnsureReady();
+        ArgumentNullException.ThrowIfNull(snapshot);
+        lock (EngineLock)
+        {
+            using var _ = _globalScope?.Enter();
+            using var ms = new MemoryStream(snapshot, writable: false);
+            using var reader = new EraDataReader(ms, leaveOpen: true);
+            GlobalStatic.VEvaluator.LoadFromStream(reader);
+            _console!.BeginNewStep();
+            _process!.EnterShopFromLoadedData();
+            _process.DoScript();
+            return BuildStepResult();
+        }
+    }
+
+    public byte[] CaptureFullGameSnapshot()
+    {
+        EnsureReady();
+        lock (EngineLock)
+        {
+            using var _ = _globalScope?.Enter();
+            using var ms = new MemoryStream();
+            using (var writer = new EraDataWriter(ms, leaveOpen: true))
+            {
+                GlobalStatic.VEvaluator.SaveToStream(writer, "headless_full_snapshot");
+            }
+            return ms.ToArray();
+        }
+    }
+
+    public void RestoreFullGameSnapshot(byte[] snapshot)
+    {
+        EnsureReady();
+        ArgumentNullException.ThrowIfNull(snapshot);
+        lock (EngineLock)
+        {
+            using var _ = _globalScope?.Enter();
+            using var ms = new MemoryStream(snapshot, writable: false);
+            using var reader = new EraDataReader(ms, leaveOpen: true);
+            GlobalStatic.VEvaluator.LoadFromStream(reader);
+        }
+    }
+
+    public void ApplyTrainerBoost()
+    {
+        EnsureReady();
+        lock (EngineLock)
+        {
+            using var _ = _globalScope?.Enter();
+            var vEval = GlobalStatic.VEvaluator;
+            var vData = vEval.VariableData;
+            var constant = vEval.Constant;
+
+            var moneyArr = vData.DataIntegerArray[(int)(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.MONEY & MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.__LOWERCASE__)];
+            if (moneyArr != null && moneyArr.Length > 0 && moneyArr[0] < 999_999_999)
+                moneyArr[0] = 999_999_999;
+
+            var items = vData.DataIntegerArray[(int)(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.ITEM & MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.__LOWERCASE__)];
+            var itemNames = vEval.ITEMNAME;
+            if (items != null && itemNames != null)
+            {
+                int limit = Math.Min(items.Length, itemNames.Length);
+                for (int i = 0; i < limit; i++)
+                {
+                    if (!string.IsNullOrEmpty(itemNames[i]) && items[i] < 99)
+                        items[i] = 99;
+                }
+            }
+
+            if (vData.CharacterList.Count == 0)
+                vEval.AddCharacterFromCsvNo(0);
+            if (vData.CharacterList.Count == 1)
+            {
+                long secondNo = 1;
+                for (long candidateNo = 1; candidateNo <= 10; candidateNo++)
+                {
+                    if (constant.GetCharacterTemplateFromCsvNo(candidateNo) != null)
+                    {
+                        secondNo = candidateNo;
+                        break;
+                    }
+                }
+                vEval.AddCharacterFromCsvNo(secondNo);
+            }
+
+            if (vData.CharacterList.Count > 0 && vEval.MASTER < 0)
+                vEval.MASTER = 0;
+            if (vData.CharacterList.Count > 1 && vEval.TARGET <= 0)
+                vEval.TARGET = 1;
+            if (vData.CharacterList.Count > 1 && vEval.ASSI < 0)
+                vEval.ASSI = 1;
+            var playerArr = vData.DataIntegerArray[(int)(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.PLAYER & MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.__LOWERCASE__)];
+            if (vData.CharacterList.Count > 0 && playerArr != null && playerArr.Length > 0 && playerArr[0] < 0)
+                playerArr[0] = 0;
+
+            var ablNames = constant.GetCsvNameList(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.ABLNAME);
+            var expNames = constant.GetCsvNameList(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.EXPNAME);
+            var baseNames = constant.GetCsvNameList(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.BASENAME);
+
+            for (int c = 0; c < vData.CharacterList.Count; c++)
+            {
+                var ch = vData.CharacterList[c];
+                var abl = ch.DataIntegerArray[(int)(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.ABL & MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.__LOWERCASE__)];
+                if (abl != null && ablNames != null)
+                {
+                    int len = Math.Min(abl.Length, ablNames.Length);
+                    for (int i = 0; i < len; i++)
+                        if (!string.IsNullOrEmpty(ablNames[i]) && abl[i] < 5)
+                            abl[i] = 5;
+                }
+
+                var exp = ch.DataIntegerArray[(int)(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.EXP & MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.__LOWERCASE__)];
+                if (exp != null && expNames != null)
+                {
+                    int len = Math.Min(exp.Length, expNames.Length);
+                    for (int i = 0; i < len; i++)
+                        if (!string.IsNullOrEmpty(expNames[i]) && exp[i] < 100)
+                            exp[i] = 100;
+                }
+
+                var baseArr = ch.DataIntegerArray[(int)(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.BASE & MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.__LOWERCASE__)];
+                var maxBase = ch.DataIntegerArray[(int)(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.MAXBASE & MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.__LOWERCASE__)];
+                if (baseArr != null && maxBase != null && baseNames != null)
+                {
+                    int len = Math.Min(Math.Min(baseArr.Length, maxBase.Length), baseNames.Length);
+                    for (int i = 0; i < len; i++)
+                    {
+                        if (!string.IsNullOrEmpty(baseNames[i]))
+                        {
+                            if (maxBase[i] < 5000) maxBase[i] = 5000;
+                            if (baseArr[i] < maxBase[i]) baseArr[i] = maxBase[i];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private readonly HashSet<string> _expCoveredFunctions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _expCoveredLines = new(StringComparer.Ordinal);
+
+    public int CoveredFunctionCount => _expCoveredFunctions.Count;
+    public int CoveredLineCount => _expCoveredLines.Count;
+    public bool IsFunctionCovered(string name) => _expCoveredFunctions.Contains(name);
+
+    public bool IsLineCovered(string relFile, int lineNo)
+    {
+        string norm = NormalizeRelErb(relFile);
+        return _expCoveredLines.Contains($"{norm}:{lineNo}");
+    }
+
+    private static string NormalizeRelErb(string path)
+    {
+        string p = path.Replace('\\', '/').TrimStart('/');
+        if (p.StartsWith("ERB/", StringComparison.OrdinalIgnoreCase))
+            p = p.Substring(4);
+        return p;
+    }
+
+    public void EnableCoverageTracking()
+    {
+        EnsureReady();
+        _process!.OnLineExecuted = line =>
+        {
+            var fn = line.ParentLabelLine?.LabelName;
+            if (!string.IsNullOrEmpty(fn))
+                _expCoveredFunctions.Add(fn);
+            if (line.Position is { } pos && !string.IsNullOrEmpty(pos.Filename))
+                _expCoveredLines.Add($"{NormalizeRelErb(pos.Filename)}:{pos.LineNo}");
+        };
+    }
+
+    public IReadOnlyList<string> GetAllNonEventFunctions()
+    {
+        EnsureReady();
+        lock (EngineLock)
+        {
+            using var _ = _globalScope?.Enter();
+            return _process!.GetNonEventFunctionNames();
+        }
+    }
+
+    public (bool Found, string? Error, int AutoInputsUsed) InvokeFunctionAuto(string functionName, int maxInputSteps = 3)
+    {
+        EnsureReady();
+        lock (EngineLock)
+        {
+            using var _ = _globalScope?.Enter();
+            _console!.BeginNewStep();
+            string? err = null;
+            int? prevMaxLines = _process!.MaxLineCountPerStep;
+            _process.MaxLineCountPerStep = 50_000;
+            try
+            {
+            bool found = _process.CallAndRunFunction(functionName, null, onError: e => err = e);
+            if (!found)
+                return (false, null, 0);
+
+            int inputs = 0;
+            while (err == null && _console.PendingInput != null && inputs < maxInputSteps)
+            {
+                inputs++;
+                var btns = _console.Buttons;
+                string pick = btns.Count > 0 ? btns[0].Value : "0";
+                _console.BeginNewStep();
+                if (long.TryParse(pick, out long num))
+                    _process.InputInteger(num);
+                else
+                    _process.InputString(pick);
+                try
+                {
+                    _process.DoScript();
+                }
+                catch (Exception ex)
+                {
+                    err = ex.Message;
+                }
+                if (_console.Errors.Count > 0 && err == null)
+                    err = string.Join(" | ", _console.Errors);
+            }
+
+            if (err == null && _console.Errors.Count > 0)
+                err = string.Join(" | ", _console.Errors);
+            return (true, err, inputs);
+            }
+            finally
+            {
+                _process.MaxLineCountPerStep = prevMaxLines;
+            }
+        }
+    }
+
     public IReadOnlyList<string> InitErrors => _console?.Errors.ToArray() ?? [];
+    public IReadOnlyList<MinorShift.Emuera.Analysis.Diagnostic> InitDiagnostics => _console?.InitDiagnostics ?? [];
     public string WindowTitle => _console?.GetWindowTitle() ?? string.Empty;
     public IReadOnlyList<string> HtmlIslands => _console?.HtmlIslands ?? (IReadOnlyList<string>)[];
 

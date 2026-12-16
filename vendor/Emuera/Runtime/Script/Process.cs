@@ -372,6 +372,23 @@ internal sealed partial class Process(IConsoleOutput view)
 		state.Begin(BeginType.TITLE);
 	}
 
+	internal string[] GetNonEventFunctionNames() => labelDic?.CallableNoneventKeys ?? [];
+
+	internal bool IsAtShopWaitInput()
+	{
+		return state != null && state.SystemState == SystemStateCode.Shop_WaitInput;
+	}
+
+	internal void EnterShopFromLoadedData()
+	{
+		state = originalState;
+		state.ClearFunctionList();
+		state.lineCount = 0;
+		startTime.Restart();
+		skipPrint = false;
+		state.SystemState = SystemStateCode.Shop_Begin;
+	}
+
 	internal bool CallAndRunFunction(string functionName, IReadOnlyList<string>? inputs = null, Action<string>? onError = null, Action? onResume = null, Action? afterIntoFunction = null)
 	{
 		state = originalState;
@@ -379,14 +396,24 @@ internal sealed partial class Process(IConsoleOutput view)
 		state.lineCount = 0;
 		startTime.Restart();
 		skipPrint = false;
+		state.SystemState = SystemStateCode.Normal;
 
 		CalledFunction call = CalledFunction.CallFunction(this, functionName, null)
 			?? CalledFunction.CallEventFunction(this, functionName, null);
 		if (call == null)
 			return false;
 
-		state.IntoFunction(call, null, null);
-		afterIntoFunction?.Invoke();
+		try
+		{
+			state.IntoFunction(call, null, null);
+			afterIntoFunction?.Invoke();
+		}
+		catch (Exception ec)
+		{
+			if (onError != null) onError(ec.Message);
+			else console.PrintError(ec.Message);
+			return true;
+		}
 		int inputIdx = 0;
 		while (true)
 		{
@@ -429,6 +456,8 @@ internal sealed partial class Process(IConsoleOutput view)
 		return true;
 	}
 
+	internal int? MaxLineCountPerStep { get; set; }
+
 	public void UpdateCheckInfiniteLoopState()
 	{
 		startTime.Restart();
@@ -460,7 +489,7 @@ internal sealed partial class Process(IConsoleOutput view)
 		string text = string.Format(
 			trmb.TooLongLoop.Text,
 			currentLine.Position.Value.Filename, currentLine.Position.Value.LineNo, state.lineCount, elapsedTime);
-		if (Dialog.ShowPrompt(text, caption))
+		if (Program.AnalysisMode || Dialog.ShowPrompt(text, caption))
 		{
 			throw new CodeEE(trerror.SelectExitInfiniteLoopMB.Text);
 		}

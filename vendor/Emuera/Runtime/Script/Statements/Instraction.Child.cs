@@ -2236,7 +2236,7 @@ internal sealed partial class FunctionIdentifier
 		public override void DoInstruction(ExpressionMediator exm, InstructionLine func, ProcessState state)
 		{
 			//実行時点で描画されてないときがあるのでやっておく
-			if (!exm.Console.PrintBuffer.IsEmpty)
+			if (exm.Console.PrintBuffer != null && !exm.Console.PrintBuffer.IsEmpty)
 				exm.Console.NewLine();
 			exm.Console.RefreshStrings(true);
 			SpInputsArgument arg = (SpInputsArgument)func.Argument;
@@ -2263,6 +2263,11 @@ internal sealed partial class FunctionIdentifier
 					GlobalStatic.VEvaluator.RESULT = arg.Def.GetIntValue(exm);
 				else
 					GlobalStatic.VEvaluator.RESULT_ARRAY[1] = arg.Def.GetIntValue(exm);
+			}
+			else if (exm.Console is MinorShift.Emuera.Headless.HeadlessRuntimeConsole hc)
+			{
+				foreach (var b in hc.Buttons)
+					if (b.IsInteger) count++;
 			}
 			else
 			{
@@ -2339,7 +2344,7 @@ internal sealed partial class FunctionIdentifier
 			//	req.DefStrValue = def;
 			//}
 			//実行時点で描画されてないときがあるのでやっておく
-			if (!exm.Console.PrintBuffer.IsEmpty)
+			if (exm.Console.PrintBuffer != null && !exm.Console.PrintBuffer.IsEmpty)
 				exm.Console.NewLine();
 			exm.Console.RefreshStrings(true);
 			SpInputsArgument arg = (SpInputsArgument)func.Argument;
@@ -2366,6 +2371,10 @@ internal sealed partial class FunctionIdentifier
 					GlobalStatic.VEvaluator.RESULTS = arg.Def.GetStrValue(exm);
 				else
 					GlobalStatic.VEvaluator.RESULTS_ARRAY[1] = arg.Def.GetStrValue(exm);
+			}
+			else if (exm.Console is MinorShift.Emuera.Headless.HeadlessRuntimeConsole hc)
+			{
+				count = hc.Buttons.Count;
 			}
 			else
 			{
@@ -2432,7 +2441,7 @@ internal sealed partial class FunctionIdentifier
 		public override void DoInstruction(ExpressionMediator exm, InstructionLine func, ProcessState state)
 		{
 			//実行時点で描画されてないときがあるのでやっておく
-			if (!exm.Console.PrintBuffer.IsEmpty)
+			if (exm.Console.PrintBuffer != null && !exm.Console.PrintBuffer.IsEmpty)
 				exm.Console.NewLine();
 			exm.Console.RefreshStrings(true);
 			SpInputsArgument arg = (SpInputsArgument)func.Argument;
@@ -2460,6 +2469,11 @@ internal sealed partial class FunctionIdentifier
 					GlobalStatic.VEvaluator.RESULT = arg.Def.GetIntValue(exm);
 				else
 					GlobalStatic.VEvaluator.RESULT_ARRAY[1] = arg.Def.GetIntValue(exm);
+			}
+			else if (exm.Console is MinorShift.Emuera.Headless.HeadlessRuntimeConsole hc)
+			{
+				foreach (var b in hc.Buttons)
+					if (b.IsInteger) count++;
 			}
 			else
 			{
@@ -2535,7 +2549,7 @@ internal sealed partial class FunctionIdentifier
 			//	req.DefStrValue = def;
 			//}
 			//実行時点で描画されてないときがあるのでやっておく
-			if (!exm.Console.PrintBuffer.IsEmpty)
+			if (exm.Console.PrintBuffer != null && !exm.Console.PrintBuffer.IsEmpty)
 				exm.Console.NewLine();
 			exm.Console.RefreshStrings(true);
 			SpInputsArgument arg = (SpInputsArgument)func.Argument;
@@ -2563,6 +2577,10 @@ internal sealed partial class FunctionIdentifier
 					GlobalStatic.VEvaluator.RESULTS = arg.Def.GetStrValue(exm);
 				else
 					GlobalStatic.VEvaluator.RESULTS_ARRAY[1] = arg.Def.GetStrValue(exm);
+			}
+			else if (exm.Console is MinorShift.Emuera.Headless.HeadlessRuntimeConsole hc)
+			{
+				count = hc.Buttons.Count;
 			}
 			else
 			{

@@ -105,9 +105,10 @@ public sealed partial class AstExtractor
         }
 
         bool astSucceeded = false;
+        List<BaselineDiagnostic>? baselineDiagnostics = null;
         if (Directory.Exists(erbRoot) && Directory.Exists(csvRoot))
         {
-            astSucceeded = TryExtractWithEmueraAst(gameDirectory, csvRoot, erbRoot, csvIdentifierTables, outFuncs, outItems, out lastDiagnostics, out linkageSites, callRules);
+            astSucceeded = TryExtractWithEmueraAst(gameDirectory, csvRoot, erbRoot, csvIdentifierTables, outFuncs, outItems, out lastDiagnostics, out linkageSites, out baselineDiagnostics, callRules);
         }
 
         if (!astSucceeded && Directory.Exists(erbRoot))
@@ -122,7 +123,7 @@ public sealed partial class AstExtractor
 
         outItems.AddRange(csvItems);
 
-        return new ExtractionBundle(outFuncs, outItems, lastDiagnostics, linkageSites);
+        return new ExtractionBundle(outFuncs, outItems, lastDiagnostics, linkageSites, baselineDiagnostics);
     }
 
     private bool TryExtractWithEmueraAst(
@@ -134,11 +135,13 @@ public sealed partial class AstExtractor
         List<ExtractedItem> outItems,
         out ExtractionDiagnostics? diagnostics,
         out List<SymbolLinkageSite>? linkageSites,
+        out List<BaselineDiagnostic>? baselineDiagnostics,
         IReadOnlyList<CallRule>? callRules = null)
     {
         bool inspected = false;
         ExtractionDiagnostics? localDiag = null;
         List<SymbolLinkageSite>? localSites = null;
+        List<BaselineDiagnostic>? localBaselineDiags = null;
         var knownVarNames = GameSymbolRegistry.LoadKnownVarNames(csvRoot, erbRoot);
 
         var allowRules = new Dictionary<string, HashSet<int>?>(StringComparer.OrdinalIgnoreCase);
@@ -219,8 +222,20 @@ public sealed partial class AstExtractor
             return Path.GetRelativePath(gameDirectory, fullPath).Replace('\\', '/');
         }
 
-        EmueraAnalyzer.AnalyzeAndInspect(gameDirectory, (_, _, labelDic, _) =>
+        EmueraAnalyzer.AnalyzeAndInspect(gameDirectory, (analysisResult, _, labelDic, _) =>
         {
+            string rootNorm = Path.GetFullPath(gameDirectory).Replace('\\', '/').TrimEnd('/');
+            localBaselineDiags = analysisResult.Diagnostics
+                .Where(d => d.Level >= 1)
+                .Select(d =>
+                {
+                    string f = (d.File ?? string.Empty).Replace('\\', '/');
+                    if (f.StartsWith(rootNorm + "/", StringComparison.OrdinalIgnoreCase))
+                        f = f[(rootNorm.Length + 1)..];
+                    return new BaselineDiagnostic(d.Level, f, d.Line, d.Message ?? string.Empty);
+                })
+                .ToList();
+
             if (labelDic == null)
                 return;
 
@@ -567,6 +582,7 @@ public sealed partial class AstExtractor
 
         diagnostics = localDiag;
         linkageSites = localSites;
+        baselineDiagnostics = localBaselineDiags;
         return inspected;
     }
 
