@@ -111,6 +111,8 @@ internal static class SymbolLinkagePlanner
 
         var customLookupParams = DiscoverCustomLookupParams(allLabels);
         bool hasItemPrice = knownVarNames.Contains("ITEMPRICE");
+        var dynamicGetnumResultsTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var resultsLiteralAssigns = new List<(string Rel, int LineNo, string Literal)>();
 
         foreach (var label in allLabels)
         {
@@ -186,6 +188,23 @@ internal static class SymbolLinkagePlanner
                                 if (!string.IsNullOrEmpty(rhsLiteral))
                                     RecordLocal(SymbolLinkageKind.LogicSync, destTable, rhsLiteral, au: true);
                             }
+                            else if (string.Equals(destVarName, "RESULTS", StringComparison.OrdinalIgnoreCase) && setArg.Term != null)
+                            {
+                                bool isIdxZero = setArg.VariableDest is FixedVariableTerm fvtRes
+                                    ? fvtRes.Index1 == 0
+                                    : AstBridge.InspectVariableArgs(setArg.VariableDest).FirstOrDefault() is not SingleLongTerm slRes || slRes.Int == 0;
+                                if (isIdxZero)
+                                {
+                                    string? rhsLiteral = setArg.Term switch
+                                    {
+                                        SingleStrTerm st => st.Str,
+                                        StrFormTerm sf => TryExtractSingleLiteralStrForm(sf),
+                                        _ => null
+                                    };
+                                    if (!string.IsNullOrEmpty(rhsLiteral))
+                                        resultsLiteralAssigns.Add((rel, lineNo, rhsLiteral));
+                                }
+                            }
                         }
 
                         if (instr.Argument is SpCallArgment callArg)
@@ -229,9 +248,19 @@ internal static class SymbolLinkagePlanner
                                     {
                                         string varLabel = (args[0] as VariableTerm)?.Identifier?.Name ?? args[0]?.ToString() ?? "?";
                                         if (args[1] is SingleStrTerm)
+                                        {
                                             RecordLocal(SymbolLinkageKind.Getnum, varLabel);
+                                        }
                                         else
+                                        {
+                                            if (args[1] is VariableTerm vtKey &&
+                                                string.Equals(vtKey.Identifier?.Name, "RESULTS", StringComparison.OrdinalIgnoreCase) &&
+                                                !string.IsNullOrEmpty(varLabel) && varLabel != "?")
+                                            {
+                                                dynamicGetnumResultsTables.Add(varLabel);
+                                            }
                                             RecordLocal(SymbolLinkageKind.DynamicWarning, $"Dynamic GETNUM in ERB/{rel}:{lineNo}: GETNUM({varLabel}, ...) (ensure upstream variable uses translated CSV names).");
+                                        }
                                     }
                                     else if (FindCharaMethods.Contains(methName) && args.Count >= 2)
                                     {
@@ -358,9 +387,36 @@ internal static class SymbolLinkagePlanner
             }
         }
 
-        // 扫描 .erh 头文件：一次性记录含 ':' 下标或 GETNUM 的行号
+        if (dynamicGetnumResultsTables.Count > 0 && resultsLiteralAssigns.Count > 0)
+        {
+            foreach (var (rRel, rLine, rLit) in resultsLiteralAssigns)
+            {
+                foreach (string tbl in dynamicGetnumResultsTables)
+                    AddSite(rRel, rLine, SymbolLinkageKind.LogicSync, tbl, rLit, allowUnquoted: true);
+            }
+        }
+
+        // 扫描 .erb 中的 #DIM/#DIMS 声明行以及 .erh 头文件：记录含 ':' 下标或 GETNUM 的行号
         if (Directory.Exists(srcErb))
         {
+            foreach (string erbFile in Directory.EnumerateFiles(srcErb, "*.erb", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive }))
+            {
+                string rel = Path.GetRelativePath(srcErb, erbFile).Replace('\\', '/').ToLowerInvariant();
+                string[] lines = EraTextUtils.ReadGameLines(erbFile);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string trimmed = lines[i].Trim();
+                    if (!trimmed.StartsWith("#DIM", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    string codeNoComment = EraLineSpanScanner.StripInlineComment(trimmed);
+                    int ln = i + 1;
+                    if (codeNoComment.Contains("GETNUM", StringComparison.OrdinalIgnoreCase))
+                        AddSite(rel, ln, SymbolLinkageKind.Getnum, "*");
+                    if (codeNoComment.Contains(':'))
+                        AddSite(rel, ln, SymbolLinkageKind.Subscript, "*");
+                }
+            }
+
             foreach (string erhFile in Directory.EnumerateFiles(srcErb, "*.erh", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive }))
             {
                 string rel = Path.GetRelativePath(srcErb, erhFile).Replace('\\', '/').ToLowerInvariant();
@@ -565,15 +621,28 @@ internal static class SymbolLinkagePlanner
                         continue;
                     if (pName.Equals("ARGS", StringComparison.OrdinalIgnoreCase))
                     {
-                        var argsIdx = AstBridge.InspectVariableArgs(label.Arg[i]!);
-                        if (argsIdx.FirstOrDefault() is SingleLongTerm sl)
-                            formalVars[$"ARGS:{sl.Int}"] = i;
+                        if (label.Arg[i] is FixedVariableTerm fvtArg)
+                        {
+                            formalVars[$"ARGS:{fvtArg.Index1}"] = i;
+                        }
+                        else
+                        {
+                            var argsIdx = AstBridge.InspectVariableArgs(label.Arg[i]!);
+                            if (argsIdx.FirstOrDefault() is SingleLongTerm sl)
+                                formalVars[$"ARGS:{sl.Int}"] = i;
+                        }
                     }
                     else if (!pName.Equals("ARG", StringComparison.OrdinalIgnoreCase))
                     {
                         formalVars[pName] = i;
                     }
                 }
+            }
+
+            if (label.Arg == null || label.Arg.Length == 0)
+            {
+                for (int i = 0; i < 16; i++)
+                    formalVars.TryAdd($"ARGS:{i}", i);
             }
 
             if (formalVars.Count == 0)
@@ -597,9 +666,11 @@ internal static class SymbolLinkagePlanner
                             return;
                         if (vn.Equals("ARGS", StringComparison.OrdinalIgnoreCase))
                         {
-                            var vArgs = AstBridge.InspectVariableArgs(vt);
-                            if (vArgs.FirstOrDefault() is SingleLongTerm sl &&
-                                varToParams.TryGetValue($"ARGS:{sl.Int}", out var ps))
+                            long? argIdxVal = vt is FixedVariableTerm fvt
+                                ? fvt.Index1
+                                : AstBridge.InspectVariableArgs(vt).FirstOrDefault() is SingleLongTerm sl ? sl.Int : null;
+                            if (argIdxVal.HasValue &&
+                                varToParams.TryGetValue($"ARGS:{argIdxVal.Value}", out var ps))
                             {
                                 foreach (int p in ps) outParams.Add(p);
                             }
@@ -737,7 +808,7 @@ internal static class SymbolLinkagePlanner
         }
 
         // Propagate 2 hops across wrapper functions
-        for (int hop = 0; hop < 2; hop++)
+        for (int hop = 0; hop < 4; hop++)
         {
             foreach (var (caller, paramIdxStr, callee, calleeArgIdx) in callEdges)
             {
