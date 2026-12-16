@@ -15,7 +15,7 @@ internal static partial class CallGraphAnalyzer
     {
         "SYSTEM_TITLE", "EVENTFIRST", "EVENTLOAD", "EVENTSHOP", "SHOW_SHOP", "USERSHOP",
         "EVENTBUY", "SHOW_USERCOM", "USERCOM", "EVENTTRAIN", "EVENTCOM", "EVENTCOMEND",
-        "EVENTTURNEND", "EVENTEND", "TITLE_LOADGAME"
+        "EVENTTURNEND", "EVENTEND", "TITLE_LOADGAME", "SOURCE_CHECK"
     };
 
     private static readonly string[] EntryPrefixes = ["EVENT", "COM", "ABLUP", "SHOW_", "USER", "SYSTEM_"];

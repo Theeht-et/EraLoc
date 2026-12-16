@@ -23,7 +23,8 @@ public sealed record AstDataflowResult(
     Dictionary<string, Dictionary<int, string>> FormalParamNames,
     Dictionary<string, Dictionary<int, List<AstSpanItem>>> SafeReturnSpans,
     Dictionary<string, Dictionary<int, List<AstSpanItem>>> SafeAssignSpans,
-    int SafeReturnFuncCount
+    int SafeReturnFuncCount,
+    Dictionary<string, HashSet<int>>? SoftOnlyProbeMap = null
 );
 
 internal static class AstDataflowAnalyzer
@@ -37,6 +38,11 @@ internal static class AstDataflowAnalyzer
         "MAP_CREATE", "MAP_GET", "MAP_HAS", "MAP_SET",
         "XML_DOCUMENT", "XML_GET", "XML_SET",
         "STRFIND", "STRCOUNT", "GROUPMATCH"
+    };
+
+    private static readonly HashSet<string> SoftKeySinkMethodNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "STRFIND", "STRCOUNT"
     };
 
     private static readonly HashSet<string> ComparisonMethodTypeNames = new(StringComparer.OrdinalIgnoreCase)
@@ -67,6 +73,7 @@ internal static class AstDataflowAnalyzer
         // Return node: (FuncName, "$RET")
         var uiSinks = new HashSet<(string Func, string Node)>(FuncNodeComparer.Instance);
         var keySinks = new HashSet<(string Func, string Node)>(FuncNodeComparer.Instance);
+        var hardKeySinks = new HashSet<(string Func, string Node)>(FuncNodeComparer.Instance);
 
         // Directed propagation edges: if `Target` is in UI_SINK/KEY_SINK, then `Source` also gets it.
         // Edge: (SourceFunc, SourceNode) -> (TargetFunc, TargetNode)
@@ -137,29 +144,29 @@ internal static class AstDataflowAnalyzer
                     if (printCodes.Contains(code) || printDataCodes.Contains(code))
                     {
                         foreach (var expr in EnumerateArgumentExpressions(instr.Argument))
-                            CollectDisplayExprRefs(fn, expr, uiSinks, keySinks, flowEdges);
+                            CollectDisplayExprRefs(fn, expr, uiSinks, keySinks, hardKeySinks, flowEdges);
                     }
                     else if (buttonCodes.Contains(code))
                     {
                         if (instr.Argument is SpButtonArgument btnArg)
                         {
                             if (btnArg.PrintStrTerm != null)
-                                CollectDisplayExprRefs(fn, btnArg.PrintStrTerm, uiSinks, keySinks, flowEdges);
+                                CollectDisplayExprRefs(fn, btnArg.PrintStrTerm, uiSinks, keySinks, hardKeySinks, flowEdges);
                             if (btnArg.ButtonWord != null)
-                                CollectExprSideEffects(fn, btnArg.ButtonWord, isLogicSink: false, uiSinks, keySinks, flowEdges);
+                                CollectExprSideEffects(fn, btnArg.ButtonWord, isLogicSink: false, isHardLogicSink: false, uiSinks, keySinks, hardKeySinks, flowEdges);
                         }
                         else
                         {
                             foreach (var expr in EnumerateArgumentExpressions(instr.Argument))
-                                CollectDisplayExprRefs(fn, expr, uiSinks, keySinks, flowEdges);
+                                CollectDisplayExprRefs(fn, expr, uiSinks, keySinks, hardKeySinks, flowEdges);
                         }
                     }
                     else if (htmlCodes.Contains(code))
                     {
                         if (instr.Argument is HTML_PRINTArgument htmlArg && htmlArg.Term != null)
-                            CollectDisplayExprRefs(fn, htmlArg.Term, uiSinks, keySinks, flowEdges);
+                            CollectDisplayExprRefs(fn, htmlArg.Term, uiSinks, keySinks, hardKeySinks, flowEdges);
                         else if (instr.Argument is SpHtmlPrint spHtml && spHtml.Str != null)
-                            CollectDisplayExprRefs(fn, spHtml.Str, uiSinks, keySinks, flowEdges);
+                            CollectDisplayExprRefs(fn, spHtml.Str, uiSinks, keySinks, hardKeySinks, flowEdges);
                     }
                     else if (code == FunctionCode.RETURNF)
                     {
@@ -168,7 +175,7 @@ internal static class AstDataflowAnalyzer
                             if (stringReturnFuncs.Contains(fn))
                                 returnCandidates.Add((fn, lineNo, retArg.Term, rawLine));
 
-                            CollectExprFlowsToTarget(fn, (fn, "$RET"), retArg.Term, keySinks, flowEdges);
+                            CollectExprFlowsToTarget(fn, (fn, "$RET"), retArg.Term, keySinks, hardKeySinks, flowEdges);
                         }
                     }
                     else if (instr.Argument is SpSetArgument setArg && setArg.VariableDest != null && setArg.Term != null)
@@ -176,7 +183,7 @@ internal static class AstDataflowAnalyzer
                         string destKey = GetVarKey(setArg.VariableDest);
                         if (!string.IsNullOrEmpty(destKey))
                         {
-                            CollectExprFlowsToTarget(fn, (fn, destKey), setArg.Term, keySinks, flowEdges);
+                            CollectExprFlowsToTarget(fn, (fn, destKey), setArg.Term, keySinks, hardKeySinks, flowEdges);
 
                             string baseName = setArg.VariableDest.Identifier?.Name ?? "";
                             bool isStringVar = setArg.VariableDest.Identifier?.IsString == true;
@@ -187,7 +194,7 @@ internal static class AstDataflowAnalyzer
                             }
                         }
                         // Also check variable index expressions on LHS (e.g. CFLAG:(ARGS:0) = 1 -> ARGS:0 is KEY_SINK!)
-                        CollectVarIndexKeySinks(fn, setArg.VariableDest, keySinks, flowEdges);
+                        CollectVarIndexKeySinks(fn, setArg.VariableDest, keySinks, hardKeySinks, flowEdges);
                     }
                     else if (instr.Argument is SpCallArgment callArg)
                     {
@@ -201,7 +208,7 @@ internal static class AstDataflowAnalyzer
                             {
                                 if (args[i] == null) continue;
                                 string targetParamKey = calleeParamByIdx.TryGetValue(i, out var pk) ? pk : $"ARGS:{i}";
-                                CollectExprFlowsToTarget(fn, (callee, targetParamKey), args[i], keySinks, flowEdges);
+                                CollectExprFlowsToTarget(fn, (callee, targetParamKey), args[i], keySinks, hardKeySinks, flowEdges);
                             }
                         }
                     }
@@ -215,20 +222,20 @@ internal static class AstDataflowAnalyzer
                             {
                                 if (callFArg.RowArgs[i] == null) continue;
                                 string targetParamKey = calleeParamByIdx.TryGetValue(i, out var pk) ? pk : $"ARGS:{i}";
-                                CollectExprFlowsToTarget(fn, (callee, targetParamKey), callFArg.RowArgs[i], keySinks, flowEdges);
+                                CollectExprFlowsToTarget(fn, (callee, targetParamKey), callFArg.RowArgs[i], keySinks, hardKeySinks, flowEdges);
                             }
                         }
                     }
                     else if (code == FunctionCode.THROW)
                     {
                         foreach (var expr in EnumerateArgumentExpressions(instr.Argument))
-                            CollectExprSideEffects(fn, expr, isLogicSink: true, uiSinks, keySinks, flowEdges);
+                            CollectExprSideEffects(fn, expr, isLogicSink: true, isHardLogicSink: true, uiSinks, keySinks, hardKeySinks, flowEdges);
                     }
                     else
                     {
                         // Conditions (IF, ELSEIF, SIF, WHILE, CASE, etc.) and other statements
                         foreach (var expr in EnumerateArgumentExpressions(instr.Argument))
-                            CollectExprSideEffects(fn, expr, isLogicSink: false, uiSinks, keySinks, flowEdges);
+                            CollectExprSideEffects(fn, expr, isLogicSink: false, isHardLogicSink: false, uiSinks, keySinks, hardKeySinks, flowEdges);
                     }
                 }
                 cur = cur.NextLine;
@@ -284,10 +291,13 @@ internal static class AstDataflowAnalyzer
         // 4. Fixed-point propagation for UI_SINK and KEY_SINK
         PropagateToFixedPoint(uiSinks, flowEdges);
         PropagateToFixedPoint(keySinks, flowEdges);
+        PropagateToFixedPoint(hardKeySinks, flowEdges);
 
-        // 5. Build SafeCallMap & UnsafeCallMap
+        // 5. Build SafeCallMap, UnsafeCallMap & SoftOnlyProbeMap
         var safeCallMap = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
         var unsafeCallMap = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+        var hardUnsafeMap = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+        var softOnlyProbeMap = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var (fn, pMap) in funcParams)
         {
@@ -296,10 +306,16 @@ internal static class AstDataflowAnalyzer
                 var node = (fn, varKey);
                 bool isUi = uiSinks.Contains(node);
                 bool isKey = keySinks.Contains(node);
+                bool isHardKey = hardKeySinks.Contains(node);
+
+                if (isHardKey)
+                    AddMapIndex(hardUnsafeMap, fn, idx);
 
                 if (isKey)
                 {
                     AddMapIndex(unsafeCallMap, fn, idx);
+                    if (isUi && !isHardKey)
+                        AddMapIndex(softOnlyProbeMap, fn, idx);
                 }
                 else if (isUi)
                 {
@@ -308,6 +324,8 @@ internal static class AstDataflowAnalyzer
             }
             if (safeCallMap.TryGetValue(fn, out var sSet) && unsafeCallMap.TryGetValue(fn, out var uSet))
                 sSet.ExceptWith(uSet);
+            if (softOnlyProbeMap.TryGetValue(fn, out var pSet) && hardUnsafeMap.TryGetValue(fn, out var hSet))
+                pSet.ExceptWith(hSet);
         }
 
         // 6. Build SafeReturnSpans (for #FUNCTIONS whose $RET reaches UI_SINK and NOT KEY_SINK)
@@ -371,7 +389,8 @@ internal static class AstDataflowAnalyzer
             FormalParamNames: formalParamNames,
             SafeReturnSpans: safeReturnSpans,
             SafeAssignSpans: safeAssignSpans,
-            SafeReturnFuncCount: safeReturnFuncCount);
+            SafeReturnFuncCount: safeReturnFuncCount,
+            SoftOnlyProbeMap: softOnlyProbeMap);
     }
 
     private static bool IsDisplaySemanticFuncName(string fn)
@@ -635,6 +654,7 @@ internal static class AstDataflowAnalyzer
         AExpression expr,
         HashSet<(string Func, string Node)> uiSinks,
         HashSet<(string Func, string Node)> keySinks,
+        HashSet<(string Func, string Node)> hardKeySinks,
         List<((string Func, string Node) Source, (string Func, string Node) Target)> flowEdges)
     {
         switch (expr)
@@ -643,7 +663,7 @@ internal static class AstDataflowAnalyzer
                 string vk = GetVarKey(vt);
                 if (!string.IsNullOrEmpty(vk))
                     uiSinks.Add((fn, vk));
-                CollectVarIndexKeySinks(fn, vt, keySinks, flowEdges);
+                CollectVarIndexKeySinks(fn, vt, keySinks, hardKeySinks, flowEdges);
                 break;
 
             case StrFormTerm sf:
@@ -651,7 +671,7 @@ internal static class AstDataflowAnalyzer
                 foreach (var t in terms)
                 {
                     if (t != null)
-                        CollectDisplayExprRefs(fn, t, uiSinks, keySinks, flowEdges);
+                        CollectDisplayExprRefs(fn, t, uiSinks, keySinks, hardKeySinks, flowEdges);
                 }
                 break;
 
@@ -659,14 +679,15 @@ internal static class AstDataflowAnalyzer
                 var (_, methName, typeName, args) = AstBridge.InspectFunctionMethod(fm);
                 if (KeySinkMethodNames.Contains(methName) || ComparisonMethodTypeNames.Contains(typeName))
                 {
-                    CollectExprSideEffects(fn, fm, isLogicSink: true, uiSinks, keySinks, flowEdges);
+                    bool isHard = !SoftKeySinkMethodNames.Contains(methName);
+                    CollectExprSideEffects(fn, fm, isLogicSink: true, isHardLogicSink: isHard, uiSinks, keySinks, hardKeySinks, flowEdges);
                 }
                 else
                 {
                     foreach (var a in args)
                     {
                         if (a != null)
-                            CollectDisplayExprRefs(fn, a, uiSinks, keySinks, flowEdges);
+                            CollectDisplayExprRefs(fn, a, uiSinks, keySinks, hardKeySinks, flowEdges);
                     }
                 }
                 break;
@@ -682,7 +703,7 @@ internal static class AstDataflowAnalyzer
                         for (int i = 0; i < uArgs.Length; i++)
                         {
                             if (uArgs[i] != null)
-                                CollectExprFlowsToTarget(fn, (callee, $"ARGS:{i}"), uArgs[i], keySinks, flowEdges);
+                                CollectExprFlowsToTarget(fn, (callee, $"ARGS:{i}"), uArgs[i], keySinks, hardKeySinks, flowEdges);
                         }
                     }
                 }
@@ -695,6 +716,7 @@ internal static class AstDataflowAnalyzer
         (string Func, string Node) targetNode,
         AExpression expr,
         HashSet<(string Func, string Node)> keySinks,
+        HashSet<(string Func, string Node)> hardKeySinks,
         List<((string Func, string Node) Source, (string Func, string Node) Target)> flowEdges)
     {
         switch (expr)
@@ -703,7 +725,7 @@ internal static class AstDataflowAnalyzer
                 string vk = GetVarKey(vt);
                 if (!string.IsNullOrEmpty(vk))
                     flowEdges.Add(((callerFn, vk), targetNode));
-                CollectVarIndexKeySinks(callerFn, vt, keySinks, flowEdges);
+                CollectVarIndexKeySinks(callerFn, vt, keySinks, hardKeySinks, flowEdges);
                 break;
 
             case StrFormTerm sf:
@@ -711,7 +733,7 @@ internal static class AstDataflowAnalyzer
                 foreach (var t in terms)
                 {
                     if (t != null)
-                        CollectExprFlowsToTarget(callerFn, targetNode, t, keySinks, flowEdges);
+                        CollectExprFlowsToTarget(callerFn, targetNode, t, keySinks, hardKeySinks, flowEdges);
                 }
                 break;
 
@@ -719,10 +741,11 @@ internal static class AstDataflowAnalyzer
                 var (_, methName, typeName, args) = AstBridge.InspectFunctionMethod(fm);
                 if (KeySinkMethodNames.Contains(methName) || ComparisonMethodTypeNames.Contains(typeName))
                 {
+                    bool isHard = !SoftKeySinkMethodNames.Contains(methName);
                     foreach (var a in args)
                     {
                         if (a != null)
-                            CollectExprSideEffects(callerFn, a, isLogicSink: true, new HashSet<(string, string)>(FuncNodeComparer.Instance), keySinks, flowEdges);
+                            CollectExprSideEffects(callerFn, a, isLogicSink: true, isHardLogicSink: isHard, new HashSet<(string, string)>(FuncNodeComparer.Instance), keySinks, hardKeySinks, flowEdges);
                     }
                 }
                 else
@@ -730,7 +753,7 @@ internal static class AstDataflowAnalyzer
                     foreach (var a in args)
                     {
                         if (a != null)
-                            CollectExprFlowsToTarget(callerFn, targetNode, a, keySinks, flowEdges);
+                            CollectExprFlowsToTarget(callerFn, targetNode, a, keySinks, hardKeySinks, flowEdges);
                     }
                 }
                 break;
@@ -746,7 +769,7 @@ internal static class AstDataflowAnalyzer
                         for (int i = 0; i < uArgs.Length; i++)
                         {
                             if (uArgs[i] != null)
-                                CollectExprFlowsToTarget(callerFn, (callee, $"ARGS:{i}"), uArgs[i], keySinks, flowEdges);
+                                CollectExprFlowsToTarget(callerFn, (callee, $"ARGS:{i}"), uArgs[i], keySinks, hardKeySinks, flowEdges);
                         }
                     }
                 }
@@ -758,8 +781,10 @@ internal static class AstDataflowAnalyzer
         string fn,
         AExpression expr,
         bool isLogicSink,
+        bool isHardLogicSink,
         HashSet<(string Func, string Node)> uiSinks,
         HashSet<(string Func, string Node)> keySinks,
+        HashSet<(string Func, string Node)> hardKeySinks,
         List<((string Func, string Node) Source, (string Func, string Node) Target)> flowEdges)
     {
         switch (expr)
@@ -769,9 +794,13 @@ internal static class AstDataflowAnalyzer
                 {
                     string vk = GetVarKey(vt);
                     if (!string.IsNullOrEmpty(vk))
+                    {
                         keySinks.Add((fn, vk));
+                        if (isHardLogicSink)
+                            hardKeySinks.Add((fn, vk));
+                    }
                 }
-                CollectVarIndexKeySinks(fn, vt, keySinks, flowEdges);
+                CollectVarIndexKeySinks(fn, vt, keySinks, hardKeySinks, flowEdges);
                 break;
 
             case StrFormTerm sf:
@@ -779,23 +808,26 @@ internal static class AstDataflowAnalyzer
                 foreach (var t in terms)
                 {
                     if (t != null)
-                        CollectExprSideEffects(fn, t, isLogicSink, uiSinks, keySinks, flowEdges);
+                        CollectExprSideEffects(fn, t, isLogicSink, isHardLogicSink, uiSinks, keySinks, hardKeySinks, flowEdges);
                 }
                 break;
 
             case FunctionMethodTerm fm:
                 var (_, methName, typeName, args) = AstBridge.InspectFunctionMethod(fm);
                 bool nextLogic = isLogicSink || KeySinkMethodNames.Contains(methName);
+                bool nextHardLogic = isHardLogicSink || (KeySinkMethodNames.Contains(methName) && !SoftKeySinkMethodNames.Contains(methName));
                 if (!nextLogic && ComparisonMethodTypeNames.Contains(typeName) && args.Count == 2)
                 {
                     // Only treat string comparison as KEY_SINK if comparing against a NON-EMPTY string literal
                     // (e.g. IF ARGS:2 == "桜" is KEY_SINK, whereas IF ARGS:0 != "" is just an empty check!)
-                    nextLogic = IsNonEmptyStringLiteral(args[0]) || IsNonEmptyStringLiteral(args[1]);
+                    bool nonEmptyCmp = IsNonEmptyStringLiteral(args[0]) || IsNonEmptyStringLiteral(args[1]);
+                    nextLogic = nonEmptyCmp;
+                    nextHardLogic = nextHardLogic || nonEmptyCmp;
                 }
                 foreach (var a in args)
                 {
                     if (a != null)
-                        CollectExprSideEffects(fn, a, nextLogic, uiSinks, keySinks, flowEdges);
+                        CollectExprSideEffects(fn, a, nextLogic, nextHardLogic, uiSinks, keySinks, hardKeySinks, flowEdges);
                 }
                 break;
 
@@ -804,14 +836,18 @@ internal static class AstDataflowAnalyzer
                 if (!string.IsNullOrEmpty(callee))
                 {
                     if (isLogicSink)
+                    {
                         keySinks.Add((callee, "$RET"));
+                        if (isHardLogicSink)
+                            hardKeySinks.Add((callee, "$RET"));
+                    }
                     var uArgs = udm.Argument?.Arguments;
                     if (uArgs != null)
                     {
                         for (int i = 0; i < uArgs.Length; i++)
                         {
                             if (uArgs[i] != null)
-                                CollectExprFlowsToTarget(fn, (callee, $"ARGS:{i}"), uArgs[i], keySinks, flowEdges);
+                                CollectExprFlowsToTarget(fn, (callee, $"ARGS:{i}"), uArgs[i], keySinks, hardKeySinks, flowEdges);
                         }
                     }
                 }
@@ -823,6 +859,7 @@ internal static class AstDataflowAnalyzer
         string fn,
         VariableTerm vt,
         HashSet<(string Func, string Node)> keySinks,
+        HashSet<(string Func, string Node)> hardKeySinks,
         List<((string Func, string Node) Source, (string Func, string Node) Target)> flowEdges)
     {
         var args = AstBridge.InspectVariableArgs(vt);
@@ -832,7 +869,7 @@ internal static class AstDataflowAnalyzer
                 continue;
             // If a string variable/call is used as an index into another variable (e.g. TALENT:(ARGS:0)), it's a KEY_SINK!
             if (a.GetOperandType() == typeof(string))
-                CollectExprSideEffects(fn, a, isLogicSink: true, new HashSet<(string, string)>(FuncNodeComparer.Instance), keySinks, flowEdges);
+                CollectExprSideEffects(fn, a, isLogicSink: true, isHardLogicSink: true, new HashSet<(string, string)>(FuncNodeComparer.Instance), keySinks, hardKeySinks, flowEdges);
         }
     }
 

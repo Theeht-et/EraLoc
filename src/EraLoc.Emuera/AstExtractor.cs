@@ -255,6 +255,28 @@ public sealed partial class AstExtractor
             var safeCallMap = df.SafeCallMap;
             var unsafeCallMap = df.UnsafeCallMap;
             var formalParamNames = df.FormalParamNames;
+            var probeCandidates = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+            if (df.SoftOnlyProbeMap != null)
+            {
+                foreach (var (pFn, pIndices) in df.SoftOnlyProbeMap)
+                {
+                    if (blockRules.Contains(pFn) || allowRules.ContainsKey(pFn) || pIndices.Count == 0)
+                        continue;
+                    probeCandidates[pFn] = new HashSet<int>(pIndices);
+                }
+            }
+            if (probeCandidates.Count > 0)
+            {
+                var probedSafe = HeadlessProbeAnalyzer.ProbeSafeCallArgs(gameDirectory, probeCandidates, formalParamNames);
+                foreach (var (pFn, pIndices) in probedSafe)
+                {
+                    if (!safeCallMap.TryGetValue(pFn, out var sSet))
+                        safeCallMap[pFn] = sSet = [];
+                    sSet.UnionWith(pIndices);
+                    if (unsafeCallMap.TryGetValue(pFn, out var uSet))
+                        uSet.ExceptWith(pIndices);
+                }
+            }
             int safeCallArgCount = 0;
             int blockedCallArgCount = 0;
             int safeReturnTextCount = 0;
