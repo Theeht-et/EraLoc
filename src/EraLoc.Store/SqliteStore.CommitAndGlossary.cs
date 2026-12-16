@@ -22,7 +22,7 @@ public sealed partial class SqliteStore
         List<GlossaryHint>? glossaryHints = null;
         if (checkGlossary && commitList.Any(c => c.Stage != TextStage.Ignored && !string.IsNullOrWhiteSpace(c.Translation)))
         {
-            glossaryHints = GetGlossaryEntries(onlyTranslated: true, limit: 2000)
+            glossaryHints = GetGlossaryEntries(onlyTranslated: true, limit: 20000)
                 .Select(e => new GlossaryHint(e.Table, e.Original, e.Translation))
                 .ToList();
         }
@@ -306,7 +306,7 @@ public sealed partial class SqliteStore
             ORDER BY verified DESC, table_name, LENGTH(original) DESC, original
             LIMIT $limit;
             """;
-        cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 2000));
+        cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 20000));
 
         var list = new List<GlossaryEntry>();
         using var reader = cmd.ExecuteReader();
@@ -387,7 +387,7 @@ public sealed partial class SqliteStore
             """;
 
         var glossaryHints = includeGlossaryChecks
-            ? GetGlossaryEntries(onlyTranslated: true, limit: 2000)
+            ? GetGlossaryEntries(onlyTranslated: true, limit: 20000)
                 .Select(e => new GlossaryHint(e.Table, e.Original, e.Translation))
                 .ToList()
             : [];

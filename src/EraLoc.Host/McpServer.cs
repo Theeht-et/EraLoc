@@ -461,6 +461,7 @@ public sealed partial class McpServer
         int autoExplore = args["autoExploreSteps"]?.GetValue<int>() ?? 2;
         bool preview = args["includePreview"]?.GetValue<bool>() ?? false;
         int maxWidth = args["maxWidthChars"]?.GetValue<int>() ?? 0;
+        var (shardIndex, shardCount) = EraTestEngine.ParseShardSpec(args["shard"]?.GetValue<string>());
 
         return EraTestEngine.Run(
             gameDir: gameDir,
@@ -470,7 +471,9 @@ public sealed partial class McpServer
             maxFunctions: maxFuncs,
             autoExploreSteps: autoExplore,
             includePreview: preview,
-            maxWidthChars: maxWidth);
+            maxWidthChars: maxWidth,
+            exploreShardIndex: shardIndex,
+            exploreShardCount: shardCount);
     }
 
     private object CallRunBatch(JsonObject args)

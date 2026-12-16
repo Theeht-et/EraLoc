@@ -450,4 +450,35 @@ public sealed class EraTestEngineTests
         Assert.True(report.Ok, string.Join("; ", report.Issues.Select(i => $"{i.Code}:{i.Message}")));
         Assert.DoesNotContain(report.Issues, i => i.Function == "@SWEEP_USES_CHARAS");
     }
+
+    [Fact]
+    public void ParseShardSpec_ValidatesFormat_AndMcpAcceptsShard()
+    {
+        Assert.Equal((0, 1), EraTestEngine.ParseShardSpec(null));
+        Assert.Equal((1, 4), EraTestEngine.ParseShardSpec("2/4"));
+        Assert.Throws<ArgumentException>(() => EraTestEngine.ParseShardSpec("5/4"));
+        Assert.Throws<ArgumentException>(() => EraTestEngine.ParseShardSpec("bad"));
+
+        using var scope = new TestTempScope("eraloc_mcp_shard_");
+        string gameDir = scope.Root;
+        Directory.CreateDirectory(Path.Combine(gameDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(gameDir, "ERB"));
+        File.WriteAllText(Path.Combine(gameDir, "CSV", "GameBase.csv"), "コード,1\nバージョン,100\nタイトル,Test\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "ERB", "MAIN.ERB"), "@SYSTEM_TITLE\nPRINTL OK\nRETURN\n", new System.Text.UTF8Encoding(true));
+
+        var server = new EraLoc.Host.McpServer(scope.DbPath);
+        string req = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "tools/call",
+            @params = new
+            {
+                name = "eraloc_test",
+                arguments = new { gameDir, profile = "fast", shard = "1/2" }
+            }
+        });
+        var resp = System.Text.Json.Nodes.JsonNode.Parse(server.ProcessLine(req)!)!;
+        Assert.False(resp["result"]!["isError"]!.GetValue<bool>());
+    }
 }
