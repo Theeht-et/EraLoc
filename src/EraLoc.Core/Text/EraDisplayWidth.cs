@@ -31,14 +31,53 @@ public static class EraDisplayWidth
         if (string.IsNullOrEmpty(text))
             return 0;
 
+        return GetWidth(text.AsSpan(), tabWidth);
+    }
+
+    public static int GetWidth(ReadOnlySpan<char> text, int tabWidth = 4)
+    {
+        if (text.IsEmpty)
+            return 0;
+
         int total = 0;
-        TextElementEnumerator enumerator = StringInfo.GetTextElementEnumerator(text);
-        while (enumerator.MoveNext())
+        int i = 0;
+        while (i < text.Length)
         {
-            string grapheme = enumerator.GetTextElement();
-            total += GetGraphemeWidth(grapheme, tabWidth);
+            char ch = text[i];
+            if (!char.IsSurrogate(ch))
+            {
+                // 快速路径：当前字符非代理项，且后续字符不可能触发字素簇合并（无组合音标/变体选择符/ZWJ/代理项/韩文字母）
+                if (i + 1 >= text.Length || IsSimpleGraphemeFollower(text[i + 1]))
+                {
+                    total += GetSingleBmpCharWidth(ch, tabWidth);
+                    i++;
+                    continue;
+                }
+            }
+
+            int elemLen = StringInfo.GetNextTextElementLength(text[i..]);
+            if (elemLen <= 0)
+                elemLen = 1;
+
+            total += GetGraphemeWidth(text.Slice(i, elemLen), tabWidth);
+            i += elemLen;
         }
         return total;
+    }
+
+    private static bool IsSimpleGraphemeFollower(char next)
+    {
+        if (char.IsSurrogate(next))
+            return false;
+
+        // 0x0300..0x036F 组合音标、0x1100..0x11FF 韩文 Jamo、0x200D ZWJ、0xFE00..0xFE0F 变体选择符等
+        if (next < 0x0300)
+            return next != '\r' && next != '\n';
+
+        // 常见日文假名、CJK 汉字、全角 ASCII 区段不会作为前导字符的组合后缀
+        return (next >= 0x3040 && next <= 0x3098)
+            || (next >= 0x30A0 && next <= 0x9FFF)
+            || (next >= 0xFF01 && next <= 0xFF5E);
     }
 
     public static int GetGraphemeWidth(string grapheme, int tabWidth = 4)
@@ -46,14 +85,16 @@ public static class EraDisplayWidth
         if (string.IsNullOrEmpty(grapheme))
             return 0;
 
+        return GetGraphemeWidth(grapheme.AsSpan(), tabWidth);
+    }
+
+    public static int GetGraphemeWidth(ReadOnlySpan<char> grapheme, int tabWidth = 4)
+    {
+        if (grapheme.IsEmpty)
+            return 0;
+
         if (grapheme.Length == 1)
-        {
-            char ch = grapheme[0];
-            if (ch == '\t') return tabWidth;
-            if (ch is '\r' or '\n') return 0;
-            if (ch < 0x20 || ch == 0x7F) return 0;
-            if (ch < 0x7F) return 1;
-        }
+            return GetSingleBmpCharWidth(grapheme[0], tabWidth);
 
         bool hasTextPresentationSelector = false;
         bool hasEmojiPresentationSelector = false;
@@ -74,6 +115,35 @@ public static class EraDisplayWidth
         if (firstRune is not Rune baseRune)
             return 0;
 
+        return GetRuneGraphemeWidth(baseRune, runeCount, hasTextPresentationSelector, hasEmojiPresentationSelector, hasPictographic, tabWidth);
+    }
+
+    private static int GetSingleBmpCharWidth(char ch, int tabWidth)
+    {
+        if (ch == '\t') return tabWidth;
+        if (ch is '\r' or '\n') return 0;
+        if (ch < 0x20 || ch == 0x7F) return 0;
+        if (ch < 0x7F) return 1;
+        if (char.IsSurrogate(ch)) return 1;
+
+        var rune = new Rune(ch);
+        return GetRuneGraphemeWidth(
+            rune,
+            runeCount: 1,
+            hasTextPresentationSelector: false,
+            hasEmojiPresentationSelector: false,
+            hasPictographic: IsPictographicScalar(ch),
+            tabWidth: tabWidth);
+    }
+
+    private static int GetRuneGraphemeWidth(
+        Rune baseRune,
+        int runeCount,
+        bool hasTextPresentationSelector,
+        bool hasEmojiPresentationSelector,
+        bool hasPictographic,
+        int tabWidth)
+    {
         int cp = baseRune.Value;
 
         if (cp == '\t') return tabWidth;

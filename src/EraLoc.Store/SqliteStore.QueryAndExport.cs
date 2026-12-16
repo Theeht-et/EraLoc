@@ -37,8 +37,10 @@ public sealed partial class SqliteStore
             entryCount = globalStrings.Count,
             globalStrings
         };
-        string json = JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts);
-        File.WriteAllText(outPath, json);
+        using (var fs = File.Create(outPath))
+        {
+            JsonSerializer.Serialize(fs, payload, AgentTranslationDefaults.JsonOpts);
+        }
         return globalStrings.Count;
     }
 
@@ -500,17 +502,23 @@ public sealed partial class SqliteStore
                 .Replace("_", "\\_");
             cmd.Parameters.AddWithValue("$filePrefix", normalized + "%");
         }
-        cmd.Parameters.AddWithValue("$now", nowIso);
+        var leasedHashes = new HashSet<string>(StringComparer.Ordinal);
+        using (var leaseCmd = _conn.CreateCommand())
+        {
+            leaseCmd.CommandText = """
+                SELECT DISTINCT bi.text_hash
+                FROM ir_batch_items bi
+                JOIN ir_batches b ON b.batch_id = bi.batch_id
+                WHERE b.status = 'leased' AND b.leased_until >= $now;
+                """;
+            leaseCmd.Parameters.AddWithValue("$now", nowIso);
+            using var lr = leaseCmd.ExecuteReader();
+            while (lr.Read())
+                leasedHashes.Add(lr.GetString(0));
+        }
 
         cmd.CommandText = $"""
-            SELECT DISTINCT o.rel_file, t.text_hash, t.stage, t.char_len,
-                   CASE WHEN EXISTS (
-                       SELECT 1 FROM ir_batch_items bi
-                       JOIN ir_batches b ON b.batch_id = bi.batch_id
-                       WHERE bi.text_hash = t.text_hash
-                         AND b.status = 'leased'
-                         AND b.leased_until >= $now
-                   ) THEN 1 ELSE 0 END AS is_leased
+            SELECT DISTINCT o.rel_file, t.text_hash, t.stage, t.char_len
             FROM occurrences o
             JOIN texts t ON t.text_hash = o.text_hash
             WHERE {string.Join(" AND ", where)};
@@ -528,11 +536,12 @@ public sealed partial class SqliteStore
                     set = [];
                     groups[key] = set;
                 }
+                string hash = r.GetString(1);
                 set.Add((
-                    r.GetString(1),
+                    hash,
                     (TextStage)r.GetInt32(2),
                     r.GetInt32(3),
-                    r.GetInt32(4) != 0));
+                    leasedHashes.Contains(hash)));
             }
         }
 
