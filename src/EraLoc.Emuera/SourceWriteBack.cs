@@ -48,7 +48,7 @@ public sealed class SourceWriteBack
         progress?.Invoke($"[apply] 2/3 Patching translated occurrences ({occurrences.Count} items)...");
         var warnings = new List<string>();
         var skippedItems = new List<WriteBackSkippedItem>();
-        int patchedFiles = 0;
+        var patchedFilePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int applied = 0;
         int skipped = 0;
         int preservedCsv = 0;
@@ -189,17 +189,18 @@ public sealed class SourceWriteBack
             if (fileModified)
             {
                 File.WriteAllText(targetPath, string.Join(lineEnding, lines), utf8Bom);
-                patchedFiles++;
+                patchedFilePaths.Add(Path.GetFullPath(targetPath));
             }
         }
 
         var linkageStats = SymbolLinkageRewriter.Apply(srcFull, dstFull, warnings, progress, persistedLinkageSites);
-        patchedFiles += linkageStats.PatchedFiles;
+        foreach (string p in linkageStats.PatchedFilePaths)
+            patchedFilePaths.Add(Path.GetFullPath(p));
 
         return new WriteBackReport(
             OutDir: dstFull,
             CopiedFiles: copiedFiles,
-            PatchedFiles: patchedFiles,
+            PatchedFiles: patchedFilePaths.Count,
             AppliedOccurrences: applied,
             SkippedOccurrences: skipped,
             Warnings: warnings,

@@ -378,7 +378,8 @@ public sealed partial class McpServer
                     maxFunctions = new { type = "integer", description = "Max translated functions to probe in standard/full (default 25 / 60)." },
                     autoExploreSteps = new { type = "integer", description = "Auto-explore button steps from title in standard/full (default 2)." },
                     includePreview = new { type = "boolean", description = "Include title output preview lines." },
-                    maxWidthChars = new { type = "integer", description = "Optional max display width in half-width chars." }
+                    maxWidthChars = new { type = "integer", description = "Optional max display width in half-width chars." },
+                    shard = new { type = "string", description = "Optional BaseSweep shard selector in 'index/total' format (e.g. '1/4')." }
                 },
                 required = new[] { "gameDir" }
             }

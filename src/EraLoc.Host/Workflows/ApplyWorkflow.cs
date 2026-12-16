@@ -34,7 +34,8 @@ public static class ApplyWorkflow
 
         using var store = new SqliteStore(dbPath);
         var occurrences = store.GetWriteBackOccurrences();
-        var persistedSites = store.HasPersistedSymbolLinkageSites() ? store.GetSymbolLinkageSites() : null;
+        bool hasPersistedSites = store.HasPersistedSymbolLinkageSites();
+        var persistedSites = hasPersistedSites ? store.GetSymbolLinkageSites() : null;
         var report = new SourceWriteBack().ApplyToDirectory(
             gameDir,
             outDir,
@@ -42,6 +43,14 @@ public static class ApplyWorkflow
             new WriteBackOptions(CompensateAlignmentPadding: true),
             progress,
             persistedSites);
+
+        if (!hasPersistedSites)
+        {
+            var updatedWarnings = report.Warnings.ToList();
+            updatedWarnings.Add(
+                "Database has no persisted symbol linkage sites (legacy DB or init without AST); AST-scoped LogicSync replacements (*NAME/CHARANAME/CSTR/SELECTCASE/FINDCHARA) were skipped. Re-run 'init' to enable full symbol linkage.");
+            report = report with { Warnings = updatedWarnings };
+        }
 
         if (report.AppliedOccurrences > 0 && EmueraConfigReader.IsJapaneseDefaultFont(emueraConfig.FontName))
         {
