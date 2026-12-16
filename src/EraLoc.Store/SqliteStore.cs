@@ -106,6 +106,16 @@ public sealed partial class SqliteStore : IDisposable
 
             CREATE INDEX IF NOT EXISTS idx_sls_file ON symbol_linkage_sites(rel_file, line_no);
 
+            CREATE TABLE IF NOT EXISTS baseline_diagnostics (
+                id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                level    INTEGER NOT NULL,
+                rel_file TEXT NOT NULL,
+                line_no  INTEGER NOT NULL,
+                message  TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_bd_file ON baseline_diagnostics(rel_file, line_no);
+
             CREATE TABLE IF NOT EXISTS meta (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL

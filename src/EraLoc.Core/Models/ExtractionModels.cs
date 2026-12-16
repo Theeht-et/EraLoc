@@ -62,11 +62,19 @@ public sealed record ExtractionDiagnostics(
     IReadOnlyList<string>? LogicKeyLockedSamples = null
 );
 
+public sealed record BaselineDiagnostic(
+    int Level,
+    string RelFile,
+    int LineNo,
+    string Message
+);
+
 public sealed record ExtractionBundle(
     IReadOnlyList<ExtractedFunction> Functions,
     IReadOnlyList<ExtractedItem> Items,
     ExtractionDiagnostics? Diagnostics = null,
-    IReadOnlyList<SymbolLinkageSite>? SymbolLinkageSites = null
+    IReadOnlyList<SymbolLinkageSite>? SymbolLinkageSites = null,
+    IReadOnlyList<BaselineDiagnostic>? BaselineDiagnostics = null
 );
 
 public sealed record TmCandidate(
