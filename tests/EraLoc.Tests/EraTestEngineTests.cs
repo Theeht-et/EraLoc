@@ -277,4 +277,70 @@ public sealed class EraTestEngineTests
         Assert.Equal("warning", rtStage.Status);
         Assert.Contains(report.Issues, i => i.Stage == "runtime" && i.Code == "RUNTIME_BASELINE_UNIMPLEMENTED" && i.Severity == "warning");
     }
+
+    [Fact]
+    public void InitPersistsBaselineDiagnostics_StandardUsesCachedBaselineAndPopulatesFailurePreview()
+    {
+        using var scope = new TestTempScope("eraloc_te_cached_");
+        string baseDir = scope.CreateSubDir("base");
+        string outDir = scope.OutDir;
+        string dbPath = scope.DbPath;
+
+        Directory.CreateDirectory(Path.Combine(baseDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(baseDir, "ERB"));
+        File.WriteAllText(Path.Combine(baseDir, "CSV", "GameBase.csv"), "コード,1\nタイトル,TestGame\n");
+        File.WriteAllText(Path.Combine(baseDir, "ERB", "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL タイトル画面
+            CALL SUB_FN
+            QUIT
+
+            @SUB_FN
+            PRINTL サブ関数
+            IF CHARANUM > 0
+                THROW 未実装の拡張命令です
+            ENDIF
+            RETURN
+            """);
+
+        var initRes = HostWorkflows.Init(baseDir, dbPath);
+        Assert.True(initRes.FunctionCount > 0);
+        using (var store = new SqliteStore(dbPath))
+        {
+            Assert.True(store.HasPersistedBaselineDiagnostics());
+            var items = store.QueryTexts(limit: 50).Items;
+            var commits = new List<AgentCommitItem>();
+            foreach (var it in items)
+            {
+                string? tr = it.Original switch
+                {
+                    "タイトル画面" => "标题画面",
+                    "サブ関数" => "子函数",
+                    _ => null
+                };
+                if (tr is not null)
+                    commits.Add(new AgentCommitItem(it.TextHash, tr, TextStage.Translated));
+            }
+            store.CommitTranslations(commits);
+        }
+
+        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath);
+        Assert.True(apply.Ok);
+
+        // Standard profile with includePreview: false; SUB_FN hits 未実装 only when AutoEnsureCharacter: true (CHARANUM > 0)
+        var report = EraTestEngine.Run(
+            gameDir: outDir,
+            baselineDir: baseDir,
+            dbPath: dbPath,
+            profile: EraTestProfile.Standard,
+            includePreview: false);
+
+        Assert.True(report.Ok, string.Join("; ", report.Issues.Select(i => $"{i.Stage}:{i.Severity}:{i.Code}:{i.Message}")));
+        var staticStage = Assert.Single(report.Stages, s => s.Stage == "static");
+        Assert.Contains("cached baseline", staticStage.Summary);
+        var rtStage = Assert.Single(report.Stages, s => s.Stage == "runtime");
+        Assert.Equal("warning", rtStage.Status);
+        Assert.Contains(report.Issues, i => i.Stage == "runtime" && i.Code == "RUNTIME_BASELINE_UNIMPLEMENTED");
+        Assert.NotNull(report.OutputPreview);
+    }
 }
