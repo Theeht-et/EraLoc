@@ -4,7 +4,6 @@ using Xunit;
 
 namespace EraLoc.Tests;
 
-[Collection("EmueraEngine")]
 public sealed class GlobalStaticAndPathTests
 {
     [Fact]

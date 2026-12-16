@@ -9,6 +9,7 @@ using Xunit;
 
 namespace EraLoc.Tests;
 
+[Collection("EmueraEngine")]
 public class BuiltinGlossaryTests
 {
     private static void WriteFile(string path, string content)
