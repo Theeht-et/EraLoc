@@ -308,8 +308,9 @@ public sealed partial class SqliteStore
         if (newPendingItems.Count == 0 || existingTexts.Count == 0)
             return [];
 
-        var pool = new List<(string Original, string Translation, TextStage Stage, string PlaceholderSig, string Normalized, HashSet<string> Bigrams)>();
+        var pool = new List<(string Original, string Translation, TextStage Stage, string PlaceholderSig, int NormLen, int BigramCount)>();
         var normIndex = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var bigramIndex = new Dictionary<string, List<int>>(StringComparer.Ordinal);
 
         foreach (var (_, entry) in existingTexts)
         {
@@ -319,7 +320,7 @@ public sealed partial class SqliteStore
             string norm = NormalizeForTm(entry.Original);
             var bigrams = BuildBigrams(norm);
             int idx = pool.Count;
-            pool.Add((entry.Original, entry.Translation, entry.Stage, entry.PlaceholderSig, norm, bigrams));
+            pool.Add((entry.Original, entry.Translation, entry.Stage, entry.PlaceholderSig, norm.Length, bigrams.Count));
 
             if (!string.IsNullOrEmpty(norm))
             {
@@ -329,11 +330,29 @@ public sealed partial class SqliteStore
                     normIndex[norm] = list;
                 }
                 list.Add(idx);
+
+                if (norm.Length >= 3)
+                {
+                    foreach (string bg in bigrams)
+                    {
+                        if (!bigramIndex.TryGetValue(bg, out var postings))
+                        {
+                            postings = [];
+                            bigramIndex[bg] = postings;
+                        }
+                        postings.Add(idx);
+                    }
+                }
             }
         }
 
         if (pool.Count == 0)
             return [];
+
+        var counts = new int[pool.Count];
+        var seenStamp = new int[pool.Count];
+        int stamp = 0;
+        var candidates = new List<int>();
 
         var results = new List<TmCandidate>();
         foreach (var item in newPendingItems)
@@ -362,29 +381,53 @@ public sealed partial class SqliteStore
 
             int minLen = (int)Math.Floor(norm.Length * 0.65);
             int maxLen = (int)Math.Ceiling(norm.Length * 1.50);
+            // 2 * inter / (|A| + |B|) >= 0.72 and |B| >= inter => inter >= ceil(0.5625 * |A|)
+            int minInter = Math.Max(1, (int)Math.Ceiling(0.5625 * itemBigrams.Count));
+
+            stamp++;
+            candidates.Clear();
+
+            foreach (string bg in itemBigrams)
+            {
+                if (!bigramIndex.TryGetValue(bg, out var postings))
+                    continue;
+
+                for (int p = 0; p < postings.Count; p++)
+                {
+                    int idx = postings[p];
+                    if (seenStamp[idx] != stamp)
+                    {
+                        seenStamp[idx] = stamp;
+                        counts[idx] = 1;
+                        if (minInter == 1)
+                            candidates.Add(idx);
+                    }
+                    else
+                    {
+                        int c = ++counts[idx];
+                        if (c == minInter)
+                            candidates.Add(idx);
+                    }
+                }
+            }
+
             double bestSim = 0.0;
             int bestPoolIdx = -1;
 
-            for (int i = 0; i < pool.Count; i++)
+            for (int k = 0; k < candidates.Count; k++)
             {
-                var cand = pool[i];
+                int idx = candidates[k];
+                var cand = pool[idx];
                 if (cand.PlaceholderSig != item.PlaceholderSig)
                     continue;
-                if (cand.Normalized.Length < minLen || cand.Normalized.Length > maxLen || cand.Bigrams.Count == 0)
+                if (cand.NormLen < minLen || cand.NormLen > maxLen || cand.BigramCount == 0)
                     continue;
 
-                int inter = 0;
-                foreach (string bg in itemBigrams)
-                {
-                    if (cand.Bigrams.Contains(bg))
-                        inter++;
-                }
-
-                double sim = (2.0 * inter) / (itemBigrams.Count + cand.Bigrams.Count);
-                if (sim > bestSim)
+                double sim = (2.0 * counts[idx]) / (itemBigrams.Count + cand.BigramCount);
+                if (sim > bestSim || (sim == bestSim && (bestPoolIdx < 0 || idx < bestPoolIdx)))
                 {
                     bestSim = sim;
-                    bestPoolIdx = i;
+                    bestPoolIdx = idx;
                 }
             }
 

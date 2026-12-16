@@ -19,12 +19,12 @@ public sealed partial class SqliteStore
         var rejections = new List<CommitRejection>();
         var warnings = new List<LintIssue>();
 
-        List<GlossaryHint>? glossaryHints = null;
+        TranslationLinter.CompiledGlossaryIndex? glossaryIndex = null;
         if (checkGlossary && commitList.Any(c => c.Stage != TextStage.Ignored && !string.IsNullOrWhiteSpace(c.Translation)))
         {
-            glossaryHints = GetGlossaryEntries(onlyTranslated: true, limit: 20000)
-                .Select(e => new GlossaryHint(e.Table, e.Original, e.Translation))
-                .ToList();
+            var glossaryHints = GetGlossaryEntries(onlyTranslated: true, limit: 20000)
+                .Select(e => new GlossaryHint(e.Table, e.Original, e.Translation));
+            glossaryIndex = TranslationLinter.CompileGlossaryIndex(glossaryHints);
         }
 
         using var tx = _conn.BeginTransaction();
@@ -142,33 +142,20 @@ public sealed partial class SqliteStore
                 sgTr.Value = item.Translation;
                 sgH.Value = item.Hash;
                 int synced = syncGlosCmd.ExecuteNonQuery();
-                if (synced > 0 && glossaryHints is not null)
+                if (synced > 0 && glossaryIndex is not null)
                 {
-                    pGtO.Value = origText;
-                    var tables = new List<string>();
-                    using (var gr = glosTableCmd.ExecuteReader())
-                    {
-                        while (gr.Read())
-                        {
-                            tables.Add(gr.GetString(0));
-                        }
-                    }
-                    glossaryHints.RemoveAll(h => string.Equals(h.Original, origText, StringComparison.Ordinal));
-                    foreach (var tbl in tables)
-                    {
-                        glossaryHints.Add(new GlossaryHint(tbl, origText, item.Translation));
-                    }
+                    glossaryIndex.UpdateOrAdd(origText, item.Translation);
                 }
             }
 
-            if (glossaryHints is { Count: > 0 }
+            if (glossaryIndex is { Count: > 0 }
                 && item.Stage != TextStage.Ignored
                 && !string.IsNullOrWhiteSpace(item.Translation))
             {
                 warnings.AddRange(TranslationLinter.CheckGlossaryConsistency(
                     origText,
                     item.Translation,
-                    glossaryHints,
+                    glossaryIndex,
                     cmdKind,
                     item.Hash,
                     string.IsNullOrEmpty(relFile) ? null : relFile,
