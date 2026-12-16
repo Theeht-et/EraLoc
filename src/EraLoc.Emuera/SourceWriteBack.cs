@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using EraLoc.Core.Models;
 using EraLoc.Core.Text;
@@ -54,11 +55,15 @@ public sealed class SourceWriteBack
         int preservedCsv = 0;
 
         var byFile = occurrences
-            .GroupBy(o => NormalizeRelPath(o.RelFile), StringComparer.OrdinalIgnoreCase);
+            .GroupBy(o => NormalizeRelPath(o.RelFile), StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         var utf8Bom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
+        var preloadedOutTexts = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var mergeLock = new object();
+        var parallelOpts = new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8) };
 
-        foreach (var fileGroup in byFile)
+        Parallel.ForEach(byFile, parallelOpts, fileGroup =>
         {
             string stem = Path.GetFileNameWithoutExtension(fileGroup.Key);
             if (stem.Equals("_RENAME", StringComparison.OrdinalIgnoreCase) ||
@@ -66,20 +71,23 @@ public sealed class SourceWriteBack
                 fileGroup.Key.EndsWith(".erd", StringComparison.OrdinalIgnoreCase))
             {
                 int skipCount = fileGroup.Count();
-                preservedCsv += skipCount;
-                warnings.Add($"Preserved non-alias config '{fileGroup.Key}' ({skipCount} occurrences skipped to keep keys intact).");
-                continue;
+                Interlocked.Add(ref preservedCsv, skipCount);
+                lock (mergeLock)
+                {
+                    warnings.Add($"Preserved non-alias config '{fileGroup.Key}' ({skipCount} occurrences skipped to keep keys intact).");
+                }
+                return;
             }
 
             string targetPath = Path.Combine(dstFull, fileGroup.Key.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(targetPath))
             {
                 int count = 0;
+                var localSkipped = new List<WriteBackSkippedItem>();
                 foreach (var occ in fileGroup)
                 {
                     count++;
-                    skipped++;
-                    skippedItems.Add(new WriteBackSkippedItem(
+                    localSkipped.Add(new WriteBackSkippedItem(
                         occ.RelFile,
                         occ.LineNo,
                         occ.SpanStart,
@@ -89,8 +97,13 @@ public sealed class SourceWriteBack
                         Reason: "FILE_NOT_FOUND",
                         Hint: $"Target file '{fileGroup.Key}' was not found in output directory. Re-run init if files were moved or renamed."));
                 }
-                warnings.Add($"Target file not found: {fileGroup.Key} ({count} occurrences skipped)");
-                continue;
+                Interlocked.Add(ref skipped, count);
+                lock (mergeLock)
+                {
+                    skippedItems.AddRange(localSkipped);
+                    warnings.Add($"Target file not found: {fileGroup.Key} ({count} occurrences skipped)");
+                }
+                return;
             }
 
             bool isCoreCsv = IsCsvIdentifierFile(fileGroup.Key);
@@ -106,6 +119,12 @@ public sealed class SourceWriteBack
             }
 
             bool fileModified = false;
+            int localApplied = 0;
+            int localSkippedCount = 0;
+            int localPreservedCsv = 0;
+            List<WriteBackSkippedItem>? localSkippedItems = null;
+            List<string>? localWarnings = null;
+
             foreach (var lineGroup in fileOccurrences.GroupBy(o => o.LineNo))
             {
                 int idx = lineGroup.Key - 1;
@@ -113,8 +132,8 @@ public sealed class SourceWriteBack
                 {
                     foreach (var occ in lineGroup)
                     {
-                        skipped++;
-                        skippedItems.Add(new WriteBackSkippedItem(
+                        localSkippedCount++;
+                        (localSkippedItems ??= []).Add(new WriteBackSkippedItem(
                             occ.RelFile,
                             occ.LineNo,
                             occ.SpanStart,
@@ -124,7 +143,7 @@ public sealed class SourceWriteBack
                             Reason: "LINE_OUT_OF_RANGE",
                             Hint: $"Line {occ.LineNo} is out of range (file has {lines.Length} lines). Re-run init or patch '{fileGroup.Key}' manually."));
                     }
-                    warnings.Add($"{fileGroup.Key}:{lineGroup.Key} out of range (total {lines.Length} lines)");
+                    (localWarnings ??= []).Add($"{fileGroup.Key}:{lineGroup.Key} out of range (total {lines.Length} lines)");
                     continue;
                 }
 
@@ -134,8 +153,8 @@ public sealed class SourceWriteBack
                 {
                     if (occ.SpanStart < 0 || occ.SpanEnd > line.Length || occ.SpanStart > occ.SpanEnd)
                     {
-                        skipped++;
-                        skippedItems.Add(new WriteBackSkippedItem(
+                        localSkippedCount++;
+                        (localSkippedItems ??= []).Add(new WriteBackSkippedItem(
                             occ.RelFile,
                             occ.LineNo,
                             occ.SpanStart,
@@ -144,15 +163,15 @@ public sealed class SourceWriteBack
                             occ.Translation,
                             Reason: "SPAN_OUT_OF_BOUNDS",
                             Hint: $"Span [{occ.SpanStart}..{occ.SpanEnd}] is out of bounds for line length {line.Length}. Re-run init or patch '{fileGroup.Key}:{occ.LineNo}' manually."));
-                        warnings.Add($"{fileGroup.Key}:{occ.LineNo} span [{occ.SpanStart}..{occ.SpanEnd}] out of bounds (len={line.Length})");
+                        (localWarnings ??= []).Add($"{fileGroup.Key}:{occ.LineNo} span [{occ.SpanStart}..{occ.SpanEnd}] out of bounds (len={line.Length})");
                         continue;
                     }
 
                     string slice = line[occ.SpanStart..occ.SpanEnd];
                     if (!string.Equals(slice, occ.Original, StringComparison.Ordinal))
                     {
-                        skipped++;
-                        skippedItems.Add(new WriteBackSkippedItem(
+                        localSkippedCount++;
+                        (localSkippedItems ??= []).Add(new WriteBackSkippedItem(
                             occ.RelFile,
                             occ.LineNo,
                             occ.SpanStart,
@@ -161,7 +180,7 @@ public sealed class SourceWriteBack
                             occ.Translation,
                             Reason: "SPAN_MISMATCH",
                             Hint: $"Expected '{occ.Original}' at [{occ.SpanStart}..{occ.SpanEnd}], found '{slice}'. Re-run init or patch '{fileGroup.Key}:{occ.LineNo}' manually."));
-                        warnings.Add($"{fileGroup.Key}:{occ.LineNo} span mismatch: expected '{occ.Original}', found '{slice}'");
+                        (localWarnings ??= []).Add($"{fileGroup.Key}:{occ.LineNo} span mismatch: expected '{occ.Original}', found '{slice}'");
                         continue;
                     }
 
@@ -172,28 +191,47 @@ public sealed class SourceWriteBack
                             occ.Original.Contains('\n') ||
                             occ.Original.Contains('\r'))
                         {
-                            preservedCsv++;
+                            localPreservedCsv++;
                             continue;
                         }
                     }
 
                     string finalTranslation = occ.Translation;
                     line = string.Concat(line.AsSpan(0, occ.SpanStart), finalTranslation, line.AsSpan(occ.SpanEnd));
-                    applied++;
+                    localApplied++;
                     fileModified = true;
                 }
 
                 lines[idx] = line;
             }
 
+            if (localApplied > 0) Interlocked.Add(ref applied, localApplied);
+            if (localSkippedCount > 0) Interlocked.Add(ref skipped, localSkippedCount);
+            if (localPreservedCsv > 0) Interlocked.Add(ref preservedCsv, localPreservedCsv);
+
+            if (localSkippedItems != null || localWarnings != null)
+            {
+                lock (mergeLock)
+                {
+                    if (localSkippedItems != null) skippedItems.AddRange(localSkippedItems);
+                    if (localWarnings != null) warnings.AddRange(localWarnings);
+                }
+            }
+
             if (fileModified)
             {
-                File.WriteAllText(targetPath, string.Join(lineEnding, lines), utf8Bom);
-                patchedFilePaths.Add(Path.GetFullPath(targetPath));
+                string fullTarget = Path.GetFullPath(targetPath);
+                string written = string.Join(lineEnding, lines);
+                File.WriteAllText(fullTarget, written, utf8Bom);
+                preloadedOutTexts[fullTarget] = written;
+                lock (mergeLock)
+                {
+                    patchedFilePaths.Add(fullTarget);
+                }
             }
-        }
+        });
 
-        var linkageStats = SymbolLinkageRewriter.Apply(srcFull, dstFull, warnings, progress, persistedLinkageSites);
+        var linkageStats = SymbolLinkageRewriter.Apply(srcFull, dstFull, warnings, progress, persistedLinkageSites, preloadedOutTexts);
         foreach (string p in linkageStats.PatchedFilePaths)
             patchedFilePaths.Add(Path.GetFullPath(p));
 
@@ -241,17 +279,23 @@ public sealed class SourceWriteBack
 
     private static int CopyDirectory(string srcDir, string dstDir)
     {
-        int count = 0;
         Directory.CreateDirectory(dstDir);
+        foreach (string dir in Directory.EnumerateDirectories(srcDir, "*", SearchOption.AllDirectories))
+        {
+            string relDir = Path.GetRelativePath(srcDir, dir);
+            Directory.CreateDirectory(Path.Combine(dstDir, relDir));
+        }
 
-        foreach (string file in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
+        int count = 0;
+        var files = Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories);
+        var opts = new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8) };
+        Parallel.ForEach(files, opts, file =>
         {
             string rel = Path.GetRelativePath(srcDir, file);
             string dest = Path.Combine(dstDir, rel);
-            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             File.Copy(file, dest, overwrite: true);
-            count++;
-        }
+            Interlocked.Increment(ref count);
+        });
 
         return count;
     }
