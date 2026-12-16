@@ -315,6 +315,84 @@ public static class TranslationLinter
         return issues;
     }
 
+    public sealed class CompiledGlossaryIndex
+    {
+        private readonly List<GlossaryHint> _orderedHints;
+        private readonly Dictionary<int, List<int>> _pairIndex;
+        private readonly Dictionary<string, int> _origToIdx;
+
+        internal CompiledGlossaryIndex(IEnumerable<GlossaryHint> hints)
+        {
+            _orderedHints = hints
+                .Where(h => !string.IsNullOrWhiteSpace(h.Original)
+                            && !string.IsNullOrWhiteSpace(h.Translation)
+                            && !string.Equals(h.Original, h.Translation, StringComparison.Ordinal)
+                            && IsGlossaryTermEligible(h.Original))
+                .GroupBy(h => h.Original, StringComparer.Ordinal)
+                .Select(g => g.First())
+                .OrderByDescending(h => h.Original.Length)
+                .ThenBy(h => h.Original, StringComparer.Ordinal)
+                .ToList();
+
+            _pairIndex = new Dictionary<int, List<int>>();
+            _origToIdx = new Dictionary<string, int>(_orderedHints.Count, StringComparer.Ordinal);
+            RebuildLookup();
+        }
+
+        public int Count => _orderedHints.Count;
+
+        public void UpdateOrAdd(string original, string translation)
+        {
+            if (string.IsNullOrWhiteSpace(original) || !IsGlossaryTermEligible(original))
+                return;
+
+            if (_origToIdx.TryGetValue(original, out int existingIdx))
+            {
+                _orderedHints[existingIdx] = _orderedHints[existingIdx] with { Translation = translation };
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(translation) || string.Equals(original, translation, StringComparison.Ordinal))
+                return;
+
+            _orderedHints.Add(new GlossaryHint(string.Empty, original, translation));
+            _orderedHints.Sort((a, b) =>
+            {
+                int cmp = b.Original.Length.CompareTo(a.Original.Length);
+                return cmp != 0 ? cmp : string.CompareOrdinal(a.Original, b.Original);
+            });
+            RebuildLookup();
+        }
+
+        private void RebuildLookup()
+        {
+            _pairIndex.Clear();
+            _origToIdx.Clear();
+            for (int i = 0; i < _orderedHints.Count; i++)
+            {
+                string orig = _orderedHints[i].Original;
+                _origToIdx[orig] = i;
+                int key = MakePairKey(orig[0], orig[1]);
+                if (!_pairIndex.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    _pairIndex[key] = list;
+                }
+                list.Add(i);
+            }
+        }
+
+        internal static int MakePairKey(char c0, char c1) => (c0 << 16) | c1;
+
+        internal IReadOnlyList<GlossaryHint> OrderedHints => _orderedHints;
+
+        internal bool TryGetCandidates(int pairKey, out List<int> indices) =>
+            _pairIndex.TryGetValue(pairKey, out indices!);
+    }
+
+    public static CompiledGlossaryIndex CompileGlossaryIndex(IEnumerable<GlossaryHint> glossaryHints) =>
+        new(glossaryHints);
+
     /// <summary>
     /// 术语一致性提示（仅产生 Warning，不拦截提交）：
     /// 剥离动态占位符后，若原文包含术语表词条而译文中未出现对应译名，则提示统一术语。
@@ -329,35 +407,85 @@ public static class TranslationLinter
         string? funcName = null,
         int lineNo = 0)
     {
-        var issues = new List<LintIssue>();
         if (string.IsNullOrWhiteSpace(original)
             || string.IsNullOrWhiteSpace(translation)
             || glossaryHints is null
             || glossaryHints.Count == 0)
         {
-            return issues;
+            return Array.Empty<LintIssue>();
+        }
+
+        return CheckGlossaryConsistency(
+            original,
+            translation,
+            CompileGlossaryIndex(glossaryHints),
+            commandKind,
+            textHash,
+            relFile,
+            funcName,
+            lineNo);
+    }
+
+    public static IReadOnlyList<LintIssue> CheckGlossaryConsistency(
+        string original,
+        string translation,
+        CompiledGlossaryIndex? glossaryIndex,
+        string? commandKind = null,
+        string? textHash = null,
+        string? relFile = null,
+        string? funcName = null,
+        int lineNo = 0)
+    {
+        if (string.IsNullOrWhiteSpace(original)
+            || string.IsNullOrWhiteSpace(translation)
+            || glossaryIndex is null
+            || glossaryIndex.Count == 0)
+        {
+            return Array.Empty<LintIssue>();
         }
 
         string staticOrig = ExtractStaticForGlossary(original, commandKind);
-        if (string.IsNullOrWhiteSpace(staticOrig))
-            return issues;
+        if (string.IsNullOrWhiteSpace(staticOrig) || staticOrig.Length < 2)
+            return Array.Empty<LintIssue>();
 
-        string staticTrans = ExtractStaticForGlossary(translation, commandKind);
-
-        var orderedHints = glossaryHints
-            .Where(h => !string.IsNullOrWhiteSpace(h.Original)
-                        && !string.IsNullOrWhiteSpace(h.Translation)
-                        && !string.Equals(h.Original, h.Translation, StringComparison.Ordinal)
-                        && IsGlossaryTermEligible(h.Original))
-            .GroupBy(h => h.Original, StringComparer.Ordinal)
-            .Select(g => g.First())
-            .OrderByDescending(h => h.Original.Length)
-            .ThenBy(h => h.Original, StringComparer.Ordinal)
-            .ToList();
-
-        string remainingOrig = staticOrig;
-        foreach (var hint in orderedHints)
+        List<int>? candidateIndices = null;
+        for (int i = 0; i < staticOrig.Length - 1; i++)
         {
+            int key = CompiledGlossaryIndex.MakePairKey(staticOrig[i], staticOrig[i + 1]);
+            if (glossaryIndex.TryGetCandidates(key, out var list))
+            {
+                candidateIndices ??= new List<int>(8);
+                for (int j = 0; j < list.Count; j++)
+                    candidateIndices.Add(list[j]);
+            }
+        }
+
+        if (candidateIndices is null || candidateIndices.Count == 0)
+            return Array.Empty<LintIssue>();
+
+        if (candidateIndices.Count > 1)
+            candidateIndices.Sort();
+
+        var issues = new List<LintIssue>();
+        string staticTrans = ExtractStaticForGlossary(translation, commandKind);
+        string remainingOrig = staticOrig;
+        var orderedHints = glossaryIndex.OrderedHints;
+        int prevIdx = -1;
+
+        for (int k = 0; k < candidateIndices.Count; k++)
+        {
+            int idx = candidateIndices[k];
+            if (idx == prevIdx)
+                continue;
+            prevIdx = idx;
+
+            var hint = orderedHints[idx];
+            if (string.IsNullOrWhiteSpace(hint.Translation)
+                || string.Equals(hint.Original, hint.Translation, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             if (!remainingOrig.Contains(hint.Original, StringComparison.Ordinal))
                 continue;
 
