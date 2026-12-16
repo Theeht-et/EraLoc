@@ -68,6 +68,23 @@ public sealed record EraTestReport(
 
 public static class EraTestEngine
 {
+    public static (int ShardIndex, int ShardCount) ParseShardSpec(string? shardSpec)
+    {
+        if (string.IsNullOrWhiteSpace(shardSpec))
+            return (0, 1);
+
+        var parts = shardSpec.Split('/', StringSplitOptions.TrimEntries);
+        if (parts.Length != 2
+            || !int.TryParse(parts[0], out int si)
+            || !int.TryParse(parts[1], out int sc)
+            || sc < 1 || si < 1 || si > sc)
+        {
+            throw new ArgumentException($"Invalid shard '{shardSpec}'. Expected format: 1/4", nameof(shardSpec));
+        }
+
+        return (si - 1, sc);
+    }
+
     public static EraTestProfile ParseProfile(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
@@ -159,7 +176,7 @@ public static class EraTestEngine
                 Status: lint.ErrorCount == 0 ? "passed" : "failed",
                 ElapsedMs: Math.Round(lintSw.Elapsed.TotalMilliseconds, 1),
                 IssueCount: lintIssues,
-                Summary: $"Checked {lint.CheckedOccurrences} occurrences: {lint.ErrorCount} errors, {lint.WarningCount} warnings."));
+                Summary: $"Checked {lint.CheckedOccurrences} occurrences (width/expansion): {lint.ErrorCount} errors, {lint.WarningCount} warnings."));
         }
         else
         {

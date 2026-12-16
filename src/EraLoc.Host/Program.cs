@@ -860,20 +860,15 @@ public static class Program
         string? shardSpec = null)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
-        int shardIndex = 0;
-        int shardCount = 1;
-        if (!string.IsNullOrWhiteSpace(shardSpec))
+        int shardIndex;
+        int shardCount;
+        try
         {
-            var parts = shardSpec.Split('/', StringSplitOptions.TrimEntries);
-            if (parts.Length != 2
-                || !int.TryParse(parts[0], out int si)
-                || !int.TryParse(parts[1], out int sc)
-                || sc < 1 || si < 1 || si > sc)
-            {
-                return Fail($"Invalid --shard '{shardSpec}'. Expected format: 1/4");
-            }
-            shardIndex = si - 1;
-            shardCount = sc;
+            (shardIndex, shardCount) = EraTestEngine.ParseShardSpec(shardSpec);
+        }
+        catch (ArgumentException ex)
+        {
+            return Fail(ex.Message);
         }
         Action<string>? onProgress = progress
             ? msg => { Console.Error.WriteLine(msg); Console.Error.Flush(); }
