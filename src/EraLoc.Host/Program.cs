@@ -143,7 +143,8 @@ public static class Program
                     int.TryParse(GetArg("--auto-explore"), out int tae) ? tae : 2,
                     args.Contains("--preview"),
                     int.TryParse(GetArg("--max-width"), out int tmw) ? tmw : 0,
-                    progress: !args.Contains("--no-progress")),
+                    progress: !args.Contains("--no-progress"),
+                    shardSpec: GetArg("--shard")),
                 "glossary-seed" => RunGlossarySeed(
                     GetArg("--db") ?? "eraloc.db",
                     !args.Contains("--csv-only")),
@@ -855,9 +856,25 @@ public static class Program
         int autoExplore,
         bool preview,
         int maxWidth,
-        bool progress = true)
+        bool progress = true,
+        string? shardSpec = null)
     {
         if (string.IsNullOrWhiteSpace(gameDir)) return Fail("Missing --game <dir>");
+        int shardIndex = 0;
+        int shardCount = 1;
+        if (!string.IsNullOrWhiteSpace(shardSpec))
+        {
+            var parts = shardSpec.Split('/', StringSplitOptions.TrimEntries);
+            if (parts.Length != 2
+                || !int.TryParse(parts[0], out int si)
+                || !int.TryParse(parts[1], out int sc)
+                || sc < 1 || si < 1 || si > sc)
+            {
+                return Fail($"Invalid --shard '{shardSpec}'. Expected format: 1/4");
+            }
+            shardIndex = si - 1;
+            shardCount = sc;
+        }
         Action<string>? onProgress = progress
             ? msg => { Console.Error.WriteLine(msg); Console.Error.Flush(); }
             : null;
@@ -870,7 +887,9 @@ public static class Program
             autoExploreSteps: autoExplore,
             includePreview: preview,
             maxWidthChars: maxWidth,
-            progress: onProgress);
+            progress: onProgress,
+            exploreShardIndex: shardIndex,
+            exploreShardCount: shardCount);
         Console.WriteLine(JsonSerializer.Serialize(report, AgentTranslationDefaults.JsonOpts));
         return report.Ok ? 0 : 2;
     }

@@ -277,4 +277,177 @@ public sealed class EraTestEngineTests
         Assert.Equal("warning", rtStage.Status);
         Assert.Contains(report.Issues, i => i.Stage == "runtime" && i.Code == "RUNTIME_BASELINE_UNIMPLEMENTED" && i.Severity == "warning");
     }
+
+    [Fact]
+    public void InitPersistsBaselineDiagnostics_StandardUsesCachedBaselineAndPopulatesFailurePreview()
+    {
+        using var scope = new TestTempScope("eraloc_te_cached_");
+        string baseDir = scope.CreateSubDir("base");
+        string outDir = scope.OutDir;
+        string dbPath = scope.DbPath;
+
+        Directory.CreateDirectory(Path.Combine(baseDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(baseDir, "ERB"));
+        File.WriteAllText(Path.Combine(baseDir, "CSV", "GameBase.csv"), "コード,1\nタイトル,TestGame\n");
+        File.WriteAllText(Path.Combine(baseDir, "ERB", "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            PRINTL タイトル画面
+            CALL SUB_FN
+            QUIT
+
+            @SUB_FN
+            PRINTL サブ関数
+            IF CHARANUM > 0
+                THROW 未実装の拡張命令です
+            ENDIF
+            RETURN
+            """);
+
+        var initRes = HostWorkflows.Init(baseDir, dbPath);
+        Assert.True(initRes.FunctionCount > 0);
+        using (var store = new SqliteStore(dbPath))
+        {
+            Assert.True(store.HasPersistedBaselineDiagnostics());
+            var items = store.QueryTexts(limit: 50).Items;
+            var commits = new List<AgentCommitItem>();
+            foreach (var it in items)
+            {
+                string? tr = it.Original switch
+                {
+                    "タイトル画面" => "标题画面",
+                    "サブ関数" => "子函数",
+                    _ => null
+                };
+                if (tr is not null)
+                    commits.Add(new AgentCommitItem(it.TextHash, tr, TextStage.Translated));
+            }
+            store.CommitTranslations(commits);
+        }
+
+        var apply = ApplyWorkflow.Execute(baseDir, outDir, dbPath);
+        Assert.True(apply.Ok);
+
+        // Standard profile with includePreview: false; SUB_FN hits 未実装 only when AutoEnsureCharacter: true (CHARANUM > 0)
+        var report = EraTestEngine.Run(
+            gameDir: outDir,
+            baselineDir: baseDir,
+            dbPath: dbPath,
+            profile: EraTestProfile.Standard,
+            includePreview: false);
+
+        Assert.True(report.Ok, string.Join("; ", report.Issues.Select(i => $"{i.Stage}:{i.Severity}:{i.Code}:{i.Message}")));
+        var staticStage = Assert.Single(report.Stages, s => s.Stage == "static");
+        Assert.Contains("cached baseline", staticStage.Summary);
+        var rtStage = Assert.Single(report.Stages, s => s.Stage == "runtime");
+        Assert.Equal("warning", rtStage.Status);
+        Assert.Contains(report.Issues, i => i.Stage == "runtime" && i.Code == "RUNTIME_BASELINE_UNIMPLEMENTED");
+        Assert.NotNull(report.OutputPreview);
+    }
+
+    [Fact]
+    public void Run_Standard_FiltersBaselineSweepNoise_AndFlagsTranslationSuspects()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"eraloc_sweep_filter_{Guid.NewGuid():N}");
+        var baseDir = Path.Combine(root, "base");
+        var outDir = Path.Combine(root, "out");
+        Directory.CreateDirectory(Path.Combine(baseDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(baseDir, "ERB"));
+        Directory.CreateDirectory(Path.Combine(outDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(outDir, "ERB"));
+
+        File.WriteAllText(Path.Combine(baseDir, "CSV", "GameBase.csv"), "コード,1\nバージョン,100\nタイトル,Test\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(outDir, "CSV", "GameBase.csv"), "コード,1\nバージョン,100\nタイトル,Test\n", new System.Text.UTF8Encoding(false));
+
+        string baseErb = string.Join("\n",
+            "@SYSTEM_TITLE",
+            "PRINTL [0] Start",
+            "INPUT",
+            "BEGIN SHOP",
+            "",
+            "@SHOW_SHOP",
+            "PRINTL Shop",
+            "RETURN",
+            "",
+            "@SWEEP_NOISE_FN",
+            "PRINTFORML %CALLNAME:(-1)%",
+            "RETURN",
+            "",
+            "@SWEEP_SUSPECT_FN",
+            "PRINTL 正常",
+            "RETURN",
+            "");
+
+        string outErb = string.Join("\n",
+            "@SYSTEM_TITLE",
+            "PRINTL [0] Start",
+            "INPUT",
+            "BEGIN SHOP",
+            "",
+            "@SHOW_SHOP",
+            "PRINTL Shop",
+            "RETURN",
+            "",
+            "@SWEEP_NOISE_FN",
+            "PRINTFORML %CALLNAME:(-1)%",
+            "RETURN",
+            "",
+            "@SWEEP_SUSPECT_FN",
+            "LOCALS = MISSING_TRANSLATED_FN",
+            "CALLFORM %LOCALS%",
+            "RETURN",
+            "");
+
+        File.WriteAllText(Path.Combine(baseDir, "ERB", "MAIN.ERB"), baseErb, new System.Text.UTF8Encoding(true));
+        File.WriteAllText(Path.Combine(outDir, "ERB", "MAIN.ERB"), outErb, new System.Text.UTF8Encoding(true));
+
+        try
+        {
+            var report = EraTestEngine.Run(
+                gameDir: outDir,
+                baselineDir: baseDir,
+                profile: EraTestProfile.Standard);
+
+            Assert.DoesNotContain(report.Issues, i => i.Function == "@SWEEP_NOISE_FN");
+            var suspect = Assert.Single(report.Issues, i => i.Code == "BASE_SWEEP_TRANSLATION_SUSPECT");
+            Assert.Equal("@SWEEP_SUSPECT_FN", suspect.Function);
+            var rtStage = Assert.Single(report.Stages, s => s.Stage == "runtime");
+            Assert.Contains("baseline-filtered", rtStage.Summary);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Run_Standard_BaseSweep_AutoPopulatesCharactersAndTrainerTargets()
+    {
+        using var scope = new TestTempScope("eraloc_sweep_chars_");
+        string gameDir = scope.Root;
+        Directory.CreateDirectory(Path.Combine(gameDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(gameDir, "ERB"));
+        File.WriteAllText(Path.Combine(gameDir, "CSV", "GameBase.csv"), "コード,1\nバージョン,100\nタイトル,Test\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "CSV", "Chara0.csv"), "番号,0\n名前,Master\n呼び名,Master\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "CSV", "Chara1.csv"), "番号,1\n名前,Target\n呼び名,Target\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "ERB", "MAIN.ERB"), string.Join("\n",
+            "@SYSTEM_TITLE",
+            "PRINTL [0] Start",
+            "INPUT",
+            "BEGIN SHOP",
+            "",
+            "@SHOW_SHOP",
+            "PRINTL Shop",
+            "RETURN",
+            "",
+            "@SWEEP_USES_CHARAS",
+            "PRINTFORML %CALLNAME:MASTER% %CALLNAME:TARGET% %CALLNAME:ASSI% %CALLNAME:PLAYER%",
+            "RETURN",
+            ""), new System.Text.UTF8Encoding(true));
+
+        var report = EraTestEngine.Run(gameDir: gameDir, profile: EraTestProfile.Standard);
+
+        Assert.True(report.Ok, string.Join("; ", report.Issues.Select(i => $"{i.Code}:{i.Message}")));
+        Assert.DoesNotContain(report.Issues, i => i.Function == "@SWEEP_USES_CHARAS");
+    }
 }

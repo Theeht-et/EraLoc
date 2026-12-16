@@ -1,4 +1,4 @@
-﻿using MinorShift.Emuera.Runtime.Script.Statements;
+using MinorShift.Emuera.Runtime.Script.Statements;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -13,6 +13,10 @@ internal sealed class LabelDictionary
 {
 	#region EM_私家版_辞書獲得
 	public string[] NoneventKeys => noneventLabelDic.Keys.ToArray();
+	public string[] CallableNoneventKeys => noneventLabelDic
+		.Where(kv => !kv.Value.IsMethod && (kv.Value.Arg == null || !kv.Value.Arg.Any(a => a != null && a.Identifier.IsReference)))
+		.Select(kv => kv.Key)
+		.ToArray();
 	#endregion
 	public LabelDictionary()
 	{

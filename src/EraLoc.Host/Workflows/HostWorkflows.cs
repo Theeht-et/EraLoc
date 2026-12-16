@@ -65,6 +65,13 @@ public static class HostWorkflows
         var seeded = seedBuiltinGlossary
             ? BuiltinGlossary.ApplyToStore(store, syncPendingCsv: true, syncPendingExact: true)
             : null;
+        int glossarySynced = store.SyncGlossaryToPendingTexts();
+        if (glossarySynced > 0)
+        {
+            seeded = seeded is not null
+                ? seeded with { TextsPreTranslated = seeded.TextsPreTranslated + glossarySynced }
+                : new BuiltinGlossarySeedReport(0, glossarySynced, 0);
+        }
         var stats = includeStats ? store.GetStats() : null;
 
         return new InitWorkflowResult(

@@ -212,4 +212,92 @@ public sealed class NumericLoweredLinkageTests
             Assert.Contains(res.Report.Warnings, w => w.Contains("Dynamic GETNUM", StringComparison.Ordinal));
         }
     }
+
+    [Fact]
+    public void PersistedInitLinkage_SyncsCustomSearchChara_FindChara_And_CsvName_WithoutReparse()
+    {
+        using var scope = new TestTempScope("eraloc_search_chara_");
+        string root = scope.CreateSubDir("game");
+        string outDir = scope.CreateSubDir("out");
+
+        Directory.CreateDirectory(Path.Combine(root, "CSV"));
+        Directory.CreateDirectory(Path.Combine(root, "ERB"));
+
+        File.WriteAllText(Path.Combine(root, "CSV", "GameBase.csv"), "タイトル,Test\n");
+        File.WriteAllText(Path.Combine(root, "CSV", "Cflag.csv"), "24,父親\n");
+        File.WriteAllText(Path.Combine(root, "CSV", "Chara2.csv"), "番号,2\n名前,アルトリア\n呼び名,アルトリア\nCSTR,99,アルトリア\n");
+        File.WriteAllText(Path.Combine(root, "CSV", "Chara73.csv"), "番号,73\n名前,モードレッド\n呼び名,モードレッド\nCSTR,99,モードレッド\n");
+        File.WriteAllText(Path.Combine(root, "ERB", "MAIN.ERB"), """
+            @SYSTEM_TITLE
+            DT_CREATE "キャラＤＢ"
+            DT_COLUMN_ADD "キャラＤＢ", "識別名"
+            DT_COLUMN_ADD "キャラＤＢ", "登録番号", 1
+            ADDCHARA 2
+            ADDCHARA 73
+            DT_ROW_ADD "キャラＤＢ", "識別名", CSTR:0:99, "登録番号", 0
+            DT_ROW_ADD "キャラＤＢ", "識別名", CSTR:1:99, "登録番号", 1
+            CFLAG:(SEARCH_CHARA("名前", 0, "モードレッド")):父親 = SEARCH_CHARA("名前", 0, "アルトリア")
+            LOCAL:0 = FINDCHARA(NAME, "アルトリア")
+            SIF CSVNAME(2) == "アルトリア"
+                PRINTFORML 查找成功:{CFLAG:1:24}:{LOCAL:0}
+            INPUT
+
+            @SEARCH_CHARA(キー, 数字 = -1, 文字 = "")
+            #FUNCTION
+            #DIMS キー
+            #DIM 数字
+            #DIMS 文字
+            #DIMS DYNAMIC 検索文字列
+            #DIM DYNAMIC 検索結果
+            IF キー == "名前"
+                検索文字列 '= @"識別名 = '%文字%'"
+            ENDIF
+            SIF DT_SELECT("キャラＤＢ", @"%検索文字列%", , 検索結果) != 1
+                RETURNF -1
+            RETURNF DT_CELL_GET("キャラＤＢ", 検索結果, "登録番号", 1)
+            """);
+
+        var extract = new AstExtractor().ExtractFromGame(root);
+        Assert.NotNull(extract.SymbolLinkageSites);
+        Assert.NotEmpty(extract.SymbolLinkageSites!);
+
+        using (var store = new SqliteStore(scope.DbPath))
+        {
+            store.SaveExtraction(extract);
+            Assert.True(store.HasPersistedSymbolLinkageSites());
+
+            var commits = new List<AgentCommitItem>();
+            foreach (var item in store.QueryTexts(limit: 50).Items)
+            {
+                string? tr = item.Original switch
+                {
+                    "アルトリア" => "阿尔托莉雅",
+                    "モードレッド" => "莫德雷德",
+                    "父親" => "父亲",
+                    _ => null
+                };
+                if (tr != null)
+                    commits.Add(new AgentCommitItem(item.TextHash, tr, TextStage.Translated));
+            }
+            store.CommitTranslations(commits);
+        }
+
+        var res = ApplyWorkflow.Execute(root, outDir, scope.DbPath);
+        Assert.True(res.Ok);
+
+        string erbOut = File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB"));
+        Assert.Contains("SEARCH_CHARA(\"名前\", 0, \"莫德雷德\")", erbOut);
+        Assert.Contains("SEARCH_CHARA(\"名前\", 0, \"阿尔托莉雅\")", erbOut);
+        Assert.Contains("FINDCHARA(NAME, \"阿尔托莉雅\")", erbOut);
+        Assert.Contains("CSVNAME(2) == \"阿尔托莉雅\"", erbOut);
+        Assert.Contains("CFLAG:(SEARCH_CHARA(\"名前\", 0, \"莫德雷德\")):24 =", erbOut);
+
+        using var session = new HeadlessRuntimeSession();
+        Assert.True(session.Initialize(outDir));
+        var snap = session.BeginTitle();
+        Assert.Empty(snap.Errors);
+        string output = string.Join("\n", snap.OutputLines);
+        Assert.Contains("查找成功:0:0", output);
+    }
+
 }

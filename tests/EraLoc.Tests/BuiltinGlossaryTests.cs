@@ -108,4 +108,38 @@ public class BuiltinGlossaryTests
         Assert.Equal(1, seedPayload["report"]!["GlossaryUpdated"]!.GetValue<int>());
         Assert.Equal(2, seedPayload["report"]!["TextsPreTranslated"]!.GetValue<int>());
     }
+
+    [Fact]
+    public void Init_SyncsCustomAndCharaGlossaryEntriesToPending_SoLeaseSkipsKnownTerms()
+    {
+        using var tmp = new TestTempScope("eraloc_custom_glossary_sync_");
+        string root = tmp.Root;
+        WriteFile(Path.Combine(root, "CSV", "TALENT.csv"), "0,魔眼\n1,未登録素質\n");
+        WriteFile(Path.Combine(root, "CSV", "Chara2.csv"), "番号,2\n名前,アルトリア\n");
+        WriteFile(Path.Combine(root, "ERB", "MAIN.ERB"), "@SYSTEM_TITLE\nPRINTL テスト台詞\n");
+
+        string dbPath = tmp.DbPath;
+        using (var store = new SqliteStore(dbPath))
+        {
+            store.UpsertGlossaryEntries([
+                new GlossaryEntry("TALENT", "魔眼", "魔眼", Verified: true),
+                new GlossaryEntry("CHARA", "アルトリア", "阿尔托莉雅", Verified: true)
+            ]);
+        }
+
+        var init = HostWorkflows.Init(root, dbPath, includeStats: true, seedBuiltinGlossary: true);
+        Assert.True(init.Ok);
+
+        using (var store = new SqliteStore(dbPath))
+        {
+            var pending = store.QueryTexts(stage: TextStage.Pending, limit: 50).Items;
+            Assert.DoesNotContain(pending, t => t.Original == "魔眼");
+            Assert.DoesNotContain(pending, t => t.Original == "アルトリア");
+            Assert.Contains(pending, t => t.Original == "未登録素質");
+
+            var verified = store.QueryTexts(stage: TextStage.Verified, limit: 50).Items;
+            Assert.Contains(verified, t => t.Original == "魔眼" && t.Translation == "魔眼");
+            Assert.Contains(verified, t => t.Original == "アルトリア" && t.Translation == "阿尔托莉雅");
+        }
+    }
 }

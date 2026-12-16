@@ -1,4 +1,4 @@
-﻿using MinorShift.Emuera.UI.Game;
+using MinorShift.Emuera.UI.Game;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -213,17 +213,25 @@ internal sealed class Utils
 	/// </summary>
 	public static string GetValidPath(string path)
 	{
-		path = path.Replace('/', '\\').Replace("..\\", "");
+		if (path == null)
+			return null;
+		path = path.Replace('\\', '/').Replace("../", "");
+		if (Path.DirectorySeparatorChar != '/')
+			path = path.Replace('/', Path.DirectorySeparatorChar);
 		try
 		{
 			if (Path.GetPathRoot(path) != string.Empty)
 				return null;
+			string fullExeDir = Path.GetFullPath(Program.ExeDir);
+			string combined = Path.GetFullPath(Path.Combine(fullExeDir, path));
+			if (!combined.StartsWith(fullExeDir, StringComparison.OrdinalIgnoreCase))
+				return null;
+			return CaseInsensitivePath.Resolve(combined);
 		}
 		catch
 		{
 			return null;
 		}
-		return Path.Combine(Program.ExeDir + path);
 	}
 	public static void MixedNum4ToInt4(MixedNum[] mnums, ref int[] nums)
 	{

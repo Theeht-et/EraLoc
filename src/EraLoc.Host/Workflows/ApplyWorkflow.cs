@@ -34,12 +34,14 @@ public static class ApplyWorkflow
 
         using var store = new SqliteStore(dbPath);
         var occurrences = store.GetWriteBackOccurrences();
+        var persistedSites = store.HasPersistedSymbolLinkageSites() ? store.GetSymbolLinkageSites() : null;
         var report = new SourceWriteBack().ApplyToDirectory(
             gameDir,
             outDir,
             occurrences,
             new WriteBackOptions(CompensateAlignmentPadding: true),
-            progress);
+            progress,
+            persistedSites);
 
         if (report.AppliedOccurrences > 0 && EmueraConfigReader.IsJapaneseDefaultFont(emueraConfig.FontName))
         {

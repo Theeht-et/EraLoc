@@ -584,4 +584,117 @@ public sealed partial class SqliteStore
         tx.Commit();
         return new BuiltinGlossarySeedReport(glossaryUpdated, textsPreTranslated, skippedExisting);
     }
+
+    public int SyncGlossaryToPendingTexts()
+    {
+        var glossaryByOrig = new Dictionary<string, (string Translation, int Verified)>(StringComparer.Ordinal);
+        var ambiguous = new HashSet<string>(StringComparer.Ordinal);
+
+        using (var gCmd = _conn.CreateCommand())
+        {
+            gCmd.CommandText = """
+                SELECT original, translation, verified
+                FROM glossary
+                WHERE TRIM(translation) <> ''
+                ORDER BY verified DESC;
+                """;
+            using var r = gCmd.ExecuteReader();
+            while (r.Read())
+            {
+                string orig = r.GetString(0);
+                string tr = r.GetString(1).Trim();
+                int ver = r.GetInt32(2);
+                if (string.IsNullOrEmpty(orig) || string.IsNullOrEmpty(tr) || ambiguous.Contains(orig))
+                    continue;
+
+                if (glossaryByOrig.TryGetValue(orig, out var existing))
+                {
+                    if (!string.Equals(existing.Translation, tr, StringComparison.Ordinal))
+                    {
+                        // Verified entry wins over unverified; conflicting entries at same level are ambiguous
+                        if (existing.Verified > ver)
+                            continue;
+                        glossaryByOrig.Remove(orig);
+                        ambiguous.Add(orig);
+                    }
+                }
+                else
+                {
+                    glossaryByOrig[orig] = (tr, ver);
+                }
+            }
+        }
+
+        if (glossaryByOrig.Count == 0)
+            return 0;
+
+        var pendingMatches = new List<(string Hash, string Translation, int TargetStage)>();
+        using (var tCmd = _conn.CreateCommand())
+        {
+            tCmd.CommandText = """
+                SELECT t.text_hash,
+                       t.original,
+                       COALESCE(MIN(o.command_kind), '') AS cmd_kind,
+                       COALESCE(MIN(o.rel_file), '') AS rel_file,
+                       COALESCE(MIN(o.func_name), '') AS func_name,
+                       COALESCE(MIN(o.line_no), 0) AS line_no
+                FROM texts t
+                LEFT JOIN occurrences o ON o.text_hash = t.text_hash
+                WHERE t.stage = 0 AND t.placeholder_sig = ''
+                GROUP BY t.text_hash;
+                """;
+            using var r = tCmd.ExecuteReader();
+            while (r.Read())
+            {
+                string hash = r.GetString(0);
+                string orig = r.GetString(1);
+                if (!glossaryByOrig.TryGetValue(orig, out var entry))
+                    continue;
+
+                string cmdKind = r.GetString(2);
+                string relFile = r.GetString(3);
+                string funcName = r.GetString(4);
+                int lineNo = r.GetInt32(5);
+
+                var issues = TranslationLinter.LintOccurrence(
+                    orig, entry.Translation, cmdKind, TranslationLinter.DefaultMaxPrintCWidth, hash, relFile, funcName, lineNo);
+                if (issues.Any(i => i.Severity == LintSeverity.Error))
+                    continue;
+
+                pendingMatches.Add((hash, entry.Translation, entry.Verified == 1 ? (int)TextStage.Verified : (int)TextStage.Translated));
+            }
+        }
+
+        if (pendingMatches.Count == 0)
+            return 0;
+
+        int updated = 0;
+        string now = DateTime.UtcNow.ToString("O");
+        using var tx = _conn.BeginTransaction();
+        using var upd = _conn.CreateCommand();
+        upd.Transaction = tx;
+        upd.CommandText = """
+            UPDATE texts
+            SET translation = $tr,
+                stage = $st,
+                updated_utc = $utc
+            WHERE text_hash = $h
+              AND stage = 0;
+            """;
+        var pTr = upd.Parameters.Add("$tr", SqliteType.Text);
+        var pSt = upd.Parameters.Add("$st", SqliteType.Integer);
+        var pUtc = upd.Parameters.Add("$utc", SqliteType.Text);
+        var pHash = upd.Parameters.Add("$h", SqliteType.Text);
+        pUtc.Value = now;
+
+        foreach (var (hash, tr, st) in pendingMatches)
+        {
+            pTr.Value = tr;
+            pSt.Value = st;
+            pHash.Value = hash;
+            updated += upd.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return updated;
+    }
 }

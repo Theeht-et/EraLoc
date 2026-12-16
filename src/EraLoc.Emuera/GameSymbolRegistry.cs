@@ -29,6 +29,35 @@ internal sealed partial class GameSymbolRegistry
     [GeneratedRegex(@"^\s*(?:#DIM|#DIMS)\s+(?:CONST\s+)?([A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex ErhDimRegex();
 
+    public static HashSet<string> LoadKnownVarNames(string srcCsv, string srcErb)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (Directory.Exists(srcCsv))
+        {
+            var stems = Directory.EnumerateFiles(srcCsv, "*.csv", SearchOption.TopDirectoryOnly)
+                .Select(f => Path.GetFileNameWithoutExtension(f))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var (stem, varNames) in EraCsvSchema.CsvToVarNames)
+            {
+                if (!stems.Contains(stem))
+                    continue;
+                foreach (string vn in varNames)
+                    names.Add(vn);
+            }
+        }
+
+        if (Directory.Exists(srcErb))
+        {
+            var erdToIndex = new Dictionary<string, Dictionary<string, int>>(StringComparer.OrdinalIgnoreCase);
+            var dummyTable = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            BuildErdMaps(srcErb, srcErb, erdToIndex, dummyTable, []);
+            foreach (string k in erdToIndex.Keys)
+                names.Add(k);
+        }
+
+        return names;
+    }
+
     public static GameSymbolRegistry Load(
         string srcCsv,
         string outCsv,

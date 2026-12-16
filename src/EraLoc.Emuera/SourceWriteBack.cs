@@ -27,7 +27,8 @@ public sealed class SourceWriteBack
         string outDir,
         IReadOnlyList<WriteBackOccurrence> occurrences,
         WriteBackOptions options,
-        Action<string>? progress = null)
+        Action<string>? progress = null,
+        IReadOnlyList<SymbolLinkageSite>? persistedLinkageSites = null)
     {
         if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir))
             throw new DirectoryNotFoundException($"Game directory not found: {gameDir}");
@@ -192,7 +193,7 @@ public sealed class SourceWriteBack
             }
         }
 
-        var linkageStats = SymbolLinkageRewriter.Apply(srcFull, dstFull, warnings, progress);
+        var linkageStats = SymbolLinkageRewriter.Apply(srcFull, dstFull, warnings, progress, persistedLinkageSites);
         patchedFiles += linkageStats.PatchedFiles;
 
         return new WriteBackReport(
