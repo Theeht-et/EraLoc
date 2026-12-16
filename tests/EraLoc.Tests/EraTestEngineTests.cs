@@ -419,4 +419,35 @@ public sealed class EraTestEngineTests
                 Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void Run_Standard_BaseSweep_AutoPopulatesCharactersAndTrainerTargets()
+    {
+        using var scope = new TestTempScope("eraloc_sweep_chars_");
+        string gameDir = scope.Root;
+        Directory.CreateDirectory(Path.Combine(gameDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(gameDir, "ERB"));
+        File.WriteAllText(Path.Combine(gameDir, "CSV", "GameBase.csv"), "コード,1\nバージョン,100\nタイトル,Test\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "CSV", "Chara0.csv"), "番号,0\n名前,Master\n呼び名,Master\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "CSV", "Chara1.csv"), "番号,1\n名前,Target\n呼び名,Target\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(gameDir, "ERB", "MAIN.ERB"), string.Join("\n",
+            "@SYSTEM_TITLE",
+            "PRINTL [0] Start",
+            "INPUT",
+            "BEGIN SHOP",
+            "",
+            "@SHOW_SHOP",
+            "PRINTL Shop",
+            "RETURN",
+            "",
+            "@SWEEP_USES_CHARAS",
+            "PRINTFORML %CALLNAME:MASTER% %CALLNAME:TARGET% %CALLNAME:ASSI% %CALLNAME:PLAYER%",
+            "RETURN",
+            ""), new System.Text.UTF8Encoding(true));
+
+        var report = EraTestEngine.Run(gameDir: gameDir, profile: EraTestProfile.Standard);
+
+        Assert.True(report.Ok, string.Join("; ", report.Issues.Select(i => $"{i.Code}:{i.Message}")));
+        Assert.DoesNotContain(report.Issues, i => i.Function == "@SWEEP_USES_CHARAS");
+    }
 }

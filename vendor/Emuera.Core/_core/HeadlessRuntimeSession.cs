@@ -643,8 +643,31 @@ public sealed partial class HeadlessRuntimeSession : IDisposable
                 }
             }
 
+            if (vData.CharacterList.Count == 0)
+                vEval.AddCharacterFromCsvNo(0);
+            if (vData.CharacterList.Count == 1)
+            {
+                long secondNo = 1;
+                for (long candidateNo = 1; candidateNo <= 10; candidateNo++)
+                {
+                    if (constant.GetCharacterTemplateFromCsvNo(candidateNo) != null)
+                    {
+                        secondNo = candidateNo;
+                        break;
+                    }
+                }
+                vEval.AddCharacterFromCsvNo(secondNo);
+            }
+
+            if (vData.CharacterList.Count > 0 && vEval.MASTER < 0)
+                vEval.MASTER = 0;
             if (vData.CharacterList.Count > 1 && vEval.TARGET <= 0)
                 vEval.TARGET = 1;
+            if (vData.CharacterList.Count > 1 && vEval.ASSI < 0)
+                vEval.ASSI = 1;
+            var playerArr = vData.DataIntegerArray[(int)(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.PLAYER & MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.__LOWERCASE__)];
+            if (vData.CharacterList.Count > 0 && playerArr != null && playerArr.Length > 0 && playerArr[0] < 0)
+                playerArr[0] = 0;
 
             var ablNames = constant.GetCsvNameList(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.ABLNAME);
             var expNames = constant.GetCsvNameList(MinorShift.Emuera.Runtime.Script.Statements.Variable.VariableCode.EXPNAME);
