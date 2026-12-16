@@ -365,13 +365,17 @@ public static class EraTestEngine
                         var sweepStats = SweepUncoveredFunctionsOnBase(
                             session,
                             hubSnapshot,
+                            baselineDir,
                             exploreShardIndex,
                             exploreShardCount,
                             priorityFuncs,
                             sweepCap,
                             issues);
                         rtIssueCount += sweepStats.IssuesAdded;
-                        sweepSummary = $" + Base sweep: {sweepStats.CoveredFuncs}/{sweepStats.TotalFuncs} funcs ({sweepStats.CoveragePct:F1}%, {sweepStats.LinesCovered} lines, {sweepStats.Attempted} swept, {sweepStats.IssuesAdded} real issues).";
+                        string filteredPart = sweepStats.BaselineFiltered > 0
+                            ? $", {sweepStats.BaselineFiltered} baseline-filtered"
+                            : string.Empty;
+                        sweepSummary = $" + Base sweep: {sweepStats.CoveredFuncs}/{sweepStats.TotalFuncs} funcs ({sweepStats.CoveragePct:F1}%, {sweepStats.LinesCovered} lines, {sweepStats.Attempted} swept, {sweepStats.IssuesAdded} real issues{filteredPart}).";
                     }
                     finally
                     {
@@ -992,11 +996,84 @@ public static class EraTestEngine
         return choices.Count > 0 ? choices[0] : "0";
     }
 
-    private sealed record BaseSweepStats(int TotalFuncs, int CoveredFuncs, int LinesCovered, double CoveragePct, int Attempted, int IssuesAdded);
+    private sealed record BaseSweepStats(int TotalFuncs, int CoveredFuncs, int LinesCovered, double CoveragePct, int Attempted, int IssuesAdded, int BaselineFiltered);
+
+    private static bool IsTranslationSuspectSweepError(string err)
+    {
+        if (string.IsNullOrEmpty(err))
+            return false;
+        if (err.Contains("イベントが見つかりません", StringComparison.Ordinal))
+            return false;
+        return err.Contains("解釈できない識別子", StringComparison.Ordinal)
+            || err.Contains("HTML_PRINT_ERROR", StringComparison.Ordinal)
+            || err.Contains("見つかりません", StringComparison.Ordinal)
+            || err.Contains("存在しません", StringComparison.Ordinal)
+            || err.Contains("構文エラー", StringComparison.Ordinal)
+            || err.Contains("書式", StringComparison.Ordinal);
+    }
+
+    private static HashSet<string> FindBaselineFailingSweepFunctions(string baselineDir, IReadOnlyList<string> candidateFuncs)
+    {
+        var failing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (candidateFuncs.Count == 0 || string.IsNullOrWhiteSpace(baselineDir) || !Directory.Exists(baselineDir))
+            return failing;
+
+        try
+        {
+            using var baseSession = new HeadlessRuntimeSession();
+            if (!baseSession.Initialize(baselineDir))
+                return failing;
+
+            var dummyIssues = new List<EraTestIssue>();
+            var dummySeen = new HashSet<string>(StringComparer.Ordinal);
+            var dummyPaths = new List<IReadOnlyList<string>>();
+            int dummySteps = 0;
+            int dummyErrors = 0;
+            byte[]? baseHub = TryBootToMainHub(
+                baseSession,
+                baselineDir,
+                dummyIssues,
+                dummySeen,
+                dummyPaths,
+                _ => { },
+                ref dummySteps,
+                ref dummyErrors);
+
+            if (baseHub != null)
+                baseSession.RestoreFullGameSnapshotToShop(baseHub);
+            baseSession.ApplyTrainerBoost();
+            byte[] baseSnap = baseSession.CaptureSnapshot();
+
+            int count = 0;
+            foreach (string fn in candidateFuncs)
+            {
+                count++;
+                var (found, baseErr, _) = baseSession.InvokeFunctionAuto(fn, maxInputSteps: 2);
+                if (found && baseErr != null)
+                {
+                    failing.Add(fn);
+                    baseSession.RestoreSnapshot(baseSnap);
+                    baseSession.ApplyTrainerBoost();
+                }
+                else if (count % 100 == 0)
+                {
+                    baseSession.RestoreSnapshot(baseSnap);
+                    baseSession.ApplyTrainerBoost();
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort baseline sweep filter; never fail the test run if baseline sweep cannot initialize.
+        }
+
+        return failing;
+    }
 
     private static BaseSweepStats SweepUncoveredFunctionsOnBase(
         HeadlessRuntimeSession session,
         byte[]? hubSnapshot,
+        string? baselineDir,
         int shardIndex,
         int shardCount,
         HashSet<string>? priorityFunctions,
@@ -1030,8 +1107,8 @@ public static class EraTestEngine
         }
 
         int attempted = 0;
-        int issuesAdded = 0;
         var seenErrors = new HashSet<string>(StringComparer.Ordinal);
+        var candidates = new List<(string FuncName, string Err)>();
 
         for (int i = 0; i < orderedFuncs.Count; i++)
         {
@@ -1057,17 +1134,7 @@ public static class EraTestEngine
                     || err.Contains("関数の終端でエラー", StringComparison.Ordinal);
 
                 if (!isCallerArgNoise && seenErrors.Add(err))
-                {
-                    issuesAdded++;
-                    issues.Add(new EraTestIssue(
-                        Severity: "warning",
-                        Stage: "runtime",
-                        Code: "BASE_SWEEP_RUNTIME_ERROR",
-                        File: null,
-                        Line: null,
-                        Function: $"@{fn}",
-                        Message: $"[BASE_SWEEP @{fn}] {err}"));
-                }
+                    candidates.Add((fn, err));
 
                 session.RestoreSnapshot(varSnap);
                 session.ApplyTrainerBoost();
@@ -1079,10 +1146,42 @@ public static class EraTestEngine
             }
         }
 
+        HashSet<string>? baselineFailing = null;
+        if (!string.IsNullOrWhiteSpace(baselineDir) && candidates.Count > 0)
+        {
+            var candFuncs = candidates.Select(c => c.FuncName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            baselineFailing = FindBaselineFailingSweepFunctions(baselineDir, candFuncs);
+        }
+
+        int issuesAdded = 0;
+        int baselineFiltered = 0;
+        foreach (var (fn, err) in candidates)
+        {
+            if (baselineFailing != null && baselineFailing.Contains(fn))
+            {
+                baselineFiltered++;
+                continue;
+            }
+
+            bool isSuspect = IsTranslationSuspectSweepError(err);
+            issuesAdded++;
+            issues.Add(new EraTestIssue(
+                Severity: "warning",
+                Stage: "runtime",
+                Code: isSuspect ? "BASE_SWEEP_TRANSLATION_SUSPECT" : "BASE_SWEEP_RUNTIME_ERROR",
+                File: null,
+                Line: null,
+                Function: $"@{fn}",
+                Message: $"[BASE_SWEEP @{fn}] {err}",
+                Hint: isSuspect
+                    ? "Potential translation issue in single-function sweep (e.g., broken identifier, function name, or HTML tag); verify the translated line."
+                    : "Context-missing single-function sweep warning (e.g., out-of-range -1 index, divide-by-zero, or loop guard) not reproduced in normal boot flow."));
+        }
+
         int coveredFuncs = session.CoveredFunctionCount;
         int coveredLines = session.CoveredLineCount;
         double pct = totalFuncs > 0 ? coveredFuncs * 100.0 / totalFuncs : 0.0;
-        return new BaseSweepStats(totalFuncs, coveredFuncs, coveredLines, pct, attempted, issuesAdded);
+        return new BaseSweepStats(totalFuncs, coveredFuncs, coveredLines, pct, attempted, issuesAdded, baselineFiltered);
     }
 
     private static List<string> ExtractExploreChoices(HeadlessStepResult step)

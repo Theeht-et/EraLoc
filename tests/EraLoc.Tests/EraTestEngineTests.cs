@@ -343,4 +343,80 @@ public sealed class EraTestEngineTests
         Assert.Contains(report.Issues, i => i.Stage == "runtime" && i.Code == "RUNTIME_BASELINE_UNIMPLEMENTED");
         Assert.NotNull(report.OutputPreview);
     }
+
+    [Fact]
+    public void Run_Standard_FiltersBaselineSweepNoise_AndFlagsTranslationSuspects()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"eraloc_sweep_filter_{Guid.NewGuid():N}");
+        var baseDir = Path.Combine(root, "base");
+        var outDir = Path.Combine(root, "out");
+        Directory.CreateDirectory(Path.Combine(baseDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(baseDir, "ERB"));
+        Directory.CreateDirectory(Path.Combine(outDir, "CSV"));
+        Directory.CreateDirectory(Path.Combine(outDir, "ERB"));
+
+        File.WriteAllText(Path.Combine(baseDir, "CSV", "GameBase.csv"), "コード,1\nバージョン,100\nタイトル,Test\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(outDir, "CSV", "GameBase.csv"), "コード,1\nバージョン,100\nタイトル,Test\n", new System.Text.UTF8Encoding(false));
+
+        string baseErb = string.Join("\n",
+            "@SYSTEM_TITLE",
+            "PRINTL [0] Start",
+            "INPUT",
+            "BEGIN SHOP",
+            "",
+            "@SHOW_SHOP",
+            "PRINTL Shop",
+            "RETURN",
+            "",
+            "@SWEEP_NOISE_FN",
+            "PRINTFORML %CALLNAME:(-1)%",
+            "RETURN",
+            "",
+            "@SWEEP_SUSPECT_FN",
+            "PRINTL 正常",
+            "RETURN",
+            "");
+
+        string outErb = string.Join("\n",
+            "@SYSTEM_TITLE",
+            "PRINTL [0] Start",
+            "INPUT",
+            "BEGIN SHOP",
+            "",
+            "@SHOW_SHOP",
+            "PRINTL Shop",
+            "RETURN",
+            "",
+            "@SWEEP_NOISE_FN",
+            "PRINTFORML %CALLNAME:(-1)%",
+            "RETURN",
+            "",
+            "@SWEEP_SUSPECT_FN",
+            "LOCALS = MISSING_TRANSLATED_FN",
+            "CALLFORM %LOCALS%",
+            "RETURN",
+            "");
+
+        File.WriteAllText(Path.Combine(baseDir, "ERB", "MAIN.ERB"), baseErb, new System.Text.UTF8Encoding(true));
+        File.WriteAllText(Path.Combine(outDir, "ERB", "MAIN.ERB"), outErb, new System.Text.UTF8Encoding(true));
+
+        try
+        {
+            var report = EraTestEngine.Run(
+                gameDir: outDir,
+                baselineDir: baseDir,
+                profile: EraTestProfile.Standard);
+
+            Assert.DoesNotContain(report.Issues, i => i.Function == "@SWEEP_NOISE_FN");
+            var suspect = Assert.Single(report.Issues, i => i.Code == "BASE_SWEEP_TRANSLATION_SUSPECT");
+            Assert.Equal("@SWEEP_SUSPECT_FN", suspect.Function);
+            var rtStage = Assert.Single(report.Stages, s => s.Stage == "runtime");
+            Assert.Contains("baseline-filtered", rtStage.Summary);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
 }
