@@ -908,6 +908,45 @@ public sealed partial class SqliteStore
             TranslatedErbLines: lines);
     }
 
+    public IReadOnlyList<(string Hash, string Original, string CommandKind, string RelFile, string FuncName, int LineNo)> GetPendingLineLocations(
+        TranslationTier? tier = null,
+        string? filePrefix = null,
+        bool? csvOnly = null)
+    {
+        var where = new List<string> { "t.stage = 0" };
+        using var cmd = _conn.CreateCommand();
+        if (tier.HasValue)
+        {
+            where.Add("t.tier = $tier");
+            cmd.Parameters.AddWithValue("$tier", (int)tier.Value);
+        }
+        if (csvOnly == true)
+            where.Add("o.command_kind = 'CSV'");
+        else if (csvOnly == false)
+            where.Add("o.command_kind != 'CSV'");
+        if (!string.IsNullOrWhiteSpace(filePrefix))
+        {
+            where.Add("o.rel_file LIKE $filePrefix ESCAPE '\\'");
+            string normalized = filePrefix.Replace('\\', '/').Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+            cmd.Parameters.AddWithValue("$filePrefix", normalized + "%");
+        }
+        cmd.CommandText = $"""
+            SELECT t.text_hash, t.original, o.command_kind, o.rel_file, o.func_name, o.line_no
+            FROM texts t
+            JOIN occurrences o ON o.text_hash = t.text_hash
+            WHERE {string.Join(" AND ", where)}
+            GROUP BY t.text_hash
+            ORDER BY o.rel_file, o.line_no, o.span_start;
+            """;
+        var res = new List<(string, string, string, string, string, int)>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            res.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetInt32(5)));
+        }
+        return res;
+    }
+
     public IReadOnlyList<AgentWorkItem> GetPendingWorkItems(
         TranslationTier? tier = null,
         string? filePrefix = null,

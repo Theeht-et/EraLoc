@@ -75,6 +75,45 @@ public static class EraLineSpanScanner
         return (rawLine[start..end], start, end);
     }
 
+    /// <summary>
+    /// Extracts the payload of a PRINT-family line while preserving display leading/trailing spaces.
+    /// In Emuera, only a single separator whitespace (space/tab) or comma after the keyword is consumed;
+    /// any additional leading spaces and all trailing spaces are part of the displayed text.
+    /// </summary>
+    public static (string Payload, int SpanStart, int SpanEnd) ExtractPrintPayloadAfterKeyword(string rawLine, string keyword)
+    {
+        if (string.IsNullOrEmpty(rawLine))
+            return (string.Empty, 0, 0);
+
+        int leading = 0;
+        while (leading < rawLine.Length && char.IsWhiteSpace(rawLine[leading]))
+            leading++;
+
+        int start = leading;
+        if (!string.IsNullOrEmpty(keyword) &&
+            rawLine.AsSpan(leading).StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+        {
+            int afterKeyword = leading + keyword.Length;
+            if (afterKeyword == rawLine.Length)
+            {
+                start = afterKeyword;
+            }
+            else if (rawLine[afterKeyword] == ',')
+            {
+                start = afterKeyword + 1;
+                if (start < rawLine.Length && char.IsWhiteSpace(rawLine[start]))
+                    start++;
+            }
+            else if (char.IsWhiteSpace(rawLine[afterKeyword]))
+            {
+                start = afterKeyword + 1;
+            }
+        }
+
+        int end = rawLine.Length;
+        return (rawLine[start..end], start, end);
+    }
+
     public static EraArgSpan? ExtractFirstArgument(string rawLine, string keyword, bool stopAtInlineComment = true)
     {
         if (string.IsNullOrEmpty(rawLine))

@@ -46,7 +46,7 @@ public sealed class AgentNativeDiagnosticsTests
                 {
                     "テストゲーム" => "测试游戏",
                     "現在位置" => "当前位置",
-                    "強化する" => "强化",
+                    "強化する    " => "强化    ",
                     "%CSTR:0:現在位置%" => "%CSTR:0:現在位置%",
                     _ => entry.Original
                 };
@@ -540,8 +540,9 @@ public sealed class AgentNativeDiagnosticsTests
 
             var bundle = new AstExtractor().ExtractFromGame(root);
             var deepItem = bundle.Items.First(i => i.Original == "深い分岐のテキスト");
-            Assert.True(deepItem.BranchPath.Count <= 3);
-            Assert.Contains("...", deepItem.BranchPath[0]);
+            Assert.Equal(4, deepItem.BranchPath.Count);
+            Assert.DoesNotContain("...", deepItem.BranchPath[0]);
+            Assert.Contains("FLAG:6 == 6", deepItem.BranchPath[0]);
             Assert.Equal("IF CFLAG:0:12 == 1", deepItem.BranchPath[^1]);
 
             var dataItem = bundle.Items.First(i => i.Original == "ランダムセリフＡ");
@@ -573,6 +574,73 @@ public sealed class AgentNativeDiagnosticsTests
         {
             CleanupDir(root);
         }
+    }
+
+
+    [Fact]
+    public void AstSkeletonExport_PreservesIntermediateElseIfHeaders_Spaces_AndErhFallback()
+    {
+        string root = CreateTempDir("eraloc_ast_skel_");
+        string dbPath = Path.Combine(root, "test.db");
+        string gameDir = Path.Combine(root, "game");
+        string outDir = Path.Combine(root, "ast_out");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(gameDir, "CSV"));
+            Directory.CreateDirectory(Path.Combine(gameDir, "ERB"));
+            File.WriteAllText(Path.Combine(gameDir, "CSV", "GameBase.csv"), "コード,1\nタイトル,テスト\n");
+            File.WriteAllText(Path.Combine(gameDir, "ERB", "HEADER.ERH"), "#DIMS CONST TAG_LIST = \"既定タグ\"\n");
+            File.WriteAllText(Path.Combine(gameDir, "ERB", "MAIN.ERB"), """
+                @SYSTEM_TITLE
+                IF FLAG:0 <= -750
+                    PRINTFORML 超受け身
+                ELSEIF FLAG:0 <= -450
+                    PRINTFORML 123
+                ELSEIF FLAG:0 <= -150
+                    PRINTFORM  概念礼装: 
+                ELSE
+                    PRINTFORML 超積極的
+                ENDIF
+                WAIT
+                QUIT
+                """);
+
+            var bundle = new AstExtractor().ExtractFromGame(gameDir);
+            using (var store = new SqliteStore(dbPath))
+            {
+                store.SaveExtraction(bundle);
+            }
+            int expExit = Program.Main(["export-pending", "--db", dbPath, "--out", outDir, "--tier", "L1_CoreSkeleton", "--erb-only", "--game", gameDir, "--clean"]);
+            Assert.Equal(0, expExit);
+
+            string astMain = File.ReadAllText(Path.Combine(outDir, "ERB", "MAIN.ERB.ast.txt"));
+            Assert.Contains("ELSEIF FLAG:0 <= -450", astMain);
+            Assert.Contains("\" 概念礼装: \"", astMain);
+
+            string astErh = Path.Combine(outDir, "ERB", "HEADER.ERH.ast.txt");
+            Assert.True(File.Exists(astErh));
+            Assert.Contains("既定タグ", File.ReadAllText(astErh));
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
+    [Fact]
+    public void EncodeShortId_IsUnique_Unambiguous_Scrambled_AndExpandsCleanly()
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        char[] forbidden = ['0', '1', 'I', 'L', 'O'];
+        for (int i = 0; i < 2000; i++)
+        {
+            string id = AstSkeletonBuilder.EncodeShortId(i);
+            Assert.True(seen.Add(id), $"Collision at index {i}: {id}");
+            Assert.DoesNotContain(id, c => forbidden.Contains(c));
+            Assert.Equal(i < 961 ? 2 : 3, id.Length);
+        }
+        // Verify first few IDs are not sequential
+        Assert.NotEqual(AstSkeletonBuilder.EncodeShortId(0)[0], AstSkeletonBuilder.EncodeShortId(1)[0]);
     }
 
     private static string CreateTempDir(string prefix)

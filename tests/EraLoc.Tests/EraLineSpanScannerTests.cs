@@ -293,4 +293,16 @@ public sealed class EraLineSpanScannerTests
                 Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void ExtractPrintPayloadAfterKeyword_Preserves_Leading_And_Trailing_Display_Spaces()
+    {
+        var (pLead, sLead, eLead) = EraLineSpanScanner.ExtractPrintPayloadAfterKeyword("  PRINTFORML  都市数: 10", "PRINTFORML");
+        Assert.Equal(" 都市数: 10", pLead);
+        Assert.Equal(pLead, "  PRINTFORML  都市数: 10"[sLead..eLead]);
+
+        var (pTrail, sTrail, eTrail) = EraLineSpanScanner.ExtractPrintPayloadAfterKeyword("PRINTFORM 概念礼装: ", "PRINTFORM");
+        Assert.Equal("概念礼装: ", pTrail);
+        Assert.Equal(pTrail, "PRINTFORM 概念礼装: "[sTrail..eTrail]);
+    }
 }

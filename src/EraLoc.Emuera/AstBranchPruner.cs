@@ -13,8 +13,8 @@ namespace EraLoc.Emuera;
 /// </summary>
 internal sealed class AstBranchPruner
 {
-    public const int DefaultMaxConditionChars = 48;
-    public const int DefaultMaxBranchDepth = 3;
+    public const int DefaultMaxConditionChars = int.MaxValue;
+    public const int DefaultMaxBranchDepth = int.MaxValue;
 
     private enum FrameKind
     {
@@ -196,7 +196,7 @@ internal sealed class AstBranchPruner
             case FunctionCode.CATCH:
             {
                 _pendingSif = null;
-                _stack.Push(new BranchFrame(FrameKind.TryCatch, "CATCH"));
+                _stack.Push(new BranchFrame(FrameKind.TryCatch, "TRYC CATCH"));
                 return true;
             }
 
@@ -275,7 +275,7 @@ internal sealed class AstBranchPruner
         string body = StripLeadingKeyword(cleanRaw, "FOR");
         int comma = body.IndexOf(',');
         string varPart = (comma >= 0 ? body[..comma] : body).Trim();
-        return ThinExpressionText(varPart, 24);
+        return ThinExpressionText(varPart, maxLen: int.MaxValue);
     }
 
     internal static string ThinExpressionText(string expr, int maxLen = DefaultMaxConditionChars)
@@ -289,7 +289,7 @@ internal sealed class AstBranchPruner
             normalized = normalized[1..^1].Trim();
         }
 
-        if (normalized.Length <= maxLen)
+        if (maxLen == int.MaxValue || normalized.Length <= maxLen)
             return normalized;
 
         // Split by top-level && / || / , so we never cut inside an identifier or quoted literal
