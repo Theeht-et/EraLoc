@@ -60,11 +60,11 @@ For each chunk:
 
 ### Alternative Lease-Free Workflow: Agent File-Set Mode (`export-pending` -> `import` -> `lint`)
 For multi-agent parallel translation or direct file editing without lease timeouts:
-1. Export pending entries grouped by function (`schemaVersion: 2`, omitting default `"CSV"` / empty fields, plus `_manifest.json` index):
+1. Export pending entries as launcher-AST skeletons (`*.ast.txt`) with scrambled unambiguous short IDs, `_idmap.json`, and `_manifest.json` index:
    - MCP: `eraloc_export_pending` with `{"outPath": "<work-dir>", "tier": "L1_CoreSkeleton", "clean": true}` (or `"tier": "all"`, optional `csvOnly` / `erbOnly` / `filePrefix` / `singleFile`)
-   - CLI: `dotnet run --project src/EraLoc.Host -- export-pending --db eraloc.db --out <work-dir> --tier L1_CoreSkeleton --clean`
+   - CLI: `dotnet run --project src/EraLoc.Host -- export-pending --db eraloc.db --game <game-dir> --out <work-dir> --tier L1_CoreSkeleton --clean`
 2. Translate `"translation": ""` fields directly in each exported `.json` file (leave untranslated items as `""` to skip automatically).
-3. Bulk import with `TranslationLinter` validation (accepts `v2` `functions[].items`, `v1` `items`, or `{hash: trans}`, automatically skipping `_manifest.json`):
+3. Bulk import flat `{"ID":"zh"}` (auto-mapped via `_idmap.json`) or `{"text_hash":"zh"}` JSONs with `TranslationLinter` validation (automatically skipping `_manifest.json` and `_idmap.json`):
    - MCP: `eraloc_import` with `{"inPath": "<work-dir>"}`
    - CLI: `dotnet run --project src/EraLoc.Host -- import --db eraloc.db --in <work-dir>`
 4. Run standalone lease-free DB lint anytime via `eraloc_lint` (or CLI `lint --db eraloc.db [--game <dir>]`), and re-run `export-pending --clean` to refresh `_manifest.json` with only remaining pending files.

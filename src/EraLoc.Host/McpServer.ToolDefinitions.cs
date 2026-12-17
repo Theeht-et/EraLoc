@@ -111,7 +111,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_export_pending",
-            description = "Export pending entries into lease-free schemaVersion 2 JSON packs (grouped by func, omitting default CSV/empty fields) plus _manifest.json for direct Agent file editing.",
+            description = "Export pending entries into launcher-AST skeletons (*.ast.txt) with scrambled unambiguous short IDs, _idmap.json, and _manifest.json.",
             inputSchema = new
             {
                 type = "object",
@@ -124,7 +124,8 @@ public sealed partial class McpServer
                     csvOnly = new { type = "boolean", description = "Export CSV entries only." },
                     erbOnly = new { type = "boolean", description = "Export ERB/ERH entries only." },
                     singleFile = new { type = "boolean", description = "Export all matching items into one JSON file instead of per-file directory + _manifest.json (default false)." },
-                    clean = new { type = "boolean", description = "Delete stale *.json and empty subdirectories under outPath before exporting (default false)." }
+                    gameDir = new { type = "string", description = "Game root directory (required when exporting ERB files to build launcher AST skeletons)." },
+                    clean = new { type = "boolean", description = "Delete stale *.json, *.ast.txt, and empty subdirectories under outPath before exporting (default false)." }
                 },
                 required = new[] { "outPath" }
             }
@@ -132,7 +133,7 @@ public sealed partial class McpServer
         new
         {
             name = "eraloc_import",
-            description = "Bulk import translated JSON file/directory (supports v2 functions[].items, v1 items, or {hash: trans}; skips _manifest.json and empty translations) with TranslationLinter validation.",
+            description = "Bulk import flat {\"ID\":\"zh\"} or {\"text_hash\":\"zh\"} JSON file/directory (auto-maps short IDs via _idmap.json; skips _manifest.json, _idmap.json, and empty translations) with TranslationLinter validation.",
             inputSchema = new
             {
                 type = "object",

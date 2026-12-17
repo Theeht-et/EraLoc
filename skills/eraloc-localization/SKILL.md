@@ -38,9 +38,9 @@ description: 当使用 EraLoc MCP 工具对 Emuera（Era 系列）日文游戏�
   1. 确认外部 API 配置与并发参数后，调用 `eraloc_auto_translate`（内部共享同一套 `PrunedIrProtocol` 与租约机制）。
   2. 可使用文件前缀过滤分模块推进，完成后再对关键剧情或报错条目人工复核。
 - **模式 C：无租约文件包批翻（多子代理并发 / 直接编辑 JSON）**
-  1. 调用 `eraloc_export_pending`（`outPath` 设为独立工作目录，建议加 `clean: true`）导出 `schemaVersion: 2` 按函数分组的待翻包及 `_manifest.json` 索引。
+  1. 调用 `eraloc_export_pending`（`outPath` 设为独立工作目录，ERB 文件需传 `gameDir`，建议加 `clean: true`）导出基于 `Emuera.Core` 启动器 AST 的精简骨架（`*.ast.txt`）、乱序短编号映射 `_idmap.json` 及 `_manifest.json` 索引。
   2. 在导出的 `.json` 中直接填写 `"translation"`（留空 `""` 会自动跳过）。
-  3. 调用 `eraloc_import` 批量校验并入库（自动跳过 `_manifest.json` 与空译文），可随时用 `eraloc_lint` 独立校验全库，再用 `export-pending` + `clean: true` 清理已完成文件。
+  3. 按 `*.ast.txt` 内的乱序短编号提交扁平 `{"ID":"zh"}` JSON，调用 `eraloc_import` 自动查表 `_idmap.json` 校验并入库（自动跳过 `_manifest.json`、`_idmap.json` 与空译文），可随时用 `eraloc_lint` 独立校验全库，再用 `export-pending` + `clean: true` 清理已完成文件。
 
 ### 阶段四：写回与三阶段验证（强制门禁）
 1. 调用 `eraloc_apply` 将已提交的译文写回游戏目录（非 `.csv` 文件会自动应用 3-Pass 对齐补偿，核心系统 CSV 与 ERB 下标通过零 `.als` 数字下沉联动）。

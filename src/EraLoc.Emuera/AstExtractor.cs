@@ -444,7 +444,7 @@ public sealed partial class AstExtractor
                     else if (StandardPrintCodes.Contains(code))
                     {
                         string rawLine = GetRawLine(instr.Position);
-                        var (payload, spanStart, spanEnd) = EraLineSpanScanner.ExtractPayloadAfterKeyword(rawLine, code.ToString());
+                        var (payload, spanStart, spanEnd) = EraLineSpanScanner.ExtractPrintPayloadAfterKeyword(rawLine, code.ToString());
                         AddErbItemIfTranslatable(
                             outItems,
                             payload,

@@ -95,7 +95,8 @@ public static class Program
                     GetArg("--file-prefix"),
                     csvOnly: args.Contains("--csv-only") ? true : args.Contains("--erb-only") ? false : null,
                     singleFile: args.Contains("--single-file"),
-                    clean: args.Contains("--clean")),
+                    clean: args.Contains("--clean"),
+                    gameDir: GetArg("--game")),
                 "apply" => RunApply(
                     GetArg("--game"),
                     GetArg("--db") ?? "eraloc.db",
@@ -398,9 +399,10 @@ public static class Program
         string? filePrefix,
         bool? csvOnly,
         bool singleFile,
-        bool clean = false)
+        bool clean = false,
+        string? gameDir = null)
     {
-        var payload = ExportPendingCore(dbPath, outPath, tierArg, filePrefix, csvOnly, singleFile, clean);
+        var payload = ExportPendingCore(dbPath, outPath, tierArg, filePrefix, csvOnly, singleFile, clean, gameDir);
         Console.WriteLine(JsonSerializer.Serialize(payload, AgentTranslationDefaults.JsonOpts));
         return 0;
     }
@@ -412,7 +414,8 @@ public static class Program
         string? filePrefix,
         bool? csvOnly,
         bool singleFile,
-        bool clean = false)
+        bool clean = false,
+        string? gameDir = null)
     {
         TranslationTier? tier = string.Equals(tierArg, "all", StringComparison.OrdinalIgnoreCase)
             ? null
@@ -420,81 +423,96 @@ public static class Program
 
         using var store = new SqliteStore(dbPath);
         var items = store.GetPendingWorkItems(tier, filePrefix, csvOnly);
+        var locs = store.GetPendingLineLocations(tier, filePrefix, csvOnly)
+            .Select(x => new EraLoc.Emuera.AstSkeletonBuilder.SkeletonPendingItem(x.Hash, x.Original, x.CommandKind, x.RelFile, x.FuncName, x.LineNo))
+            .ToList();
 
-        int fileCount = 0;
+        var glossaryByFile = new Dictionary<string, IReadOnlyList<GlossaryHint>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var g in items.GroupBy(i => (i.RelFile ?? string.Empty).Replace('\\', '/').TrimStart('/'), StringComparer.OrdinalIgnoreCase))
+            glossaryByFile[g.Key] = store.GetGlossaryHintsForItems(g.ToList(), maxHints: 40);
+
+        bool needsGameDir = locs.Any(l => l.RelFile.EndsWith(".ERB", StringComparison.OrdinalIgnoreCase));
+        if (needsGameDir && (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir)))
+            throw new ArgumentException("--game <dir> is required to build AST skeletons for ERB files.");
+
+        var astFiles = EraLoc.Emuera.AstSkeletonBuilder.BuildByFile(gameDir ?? string.Empty, locs, glossaryByFile);
+        var globalIdMap = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+
         if (singleFile)
         {
             string fullOut = Path.GetFullPath(outPath);
             string? dir = Path.GetDirectoryName(fullOut);
             if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-            var glossary = store.GetGlossaryHintsForItems(items, maxHints: 100);
-            File.WriteAllText(fullOut, FormatPendingPackV2(
-                relFile: null,
-                tierName: tier?.ToString() ?? "All",
-                items: items,
-                glossary: glossary,
-                includeRelFilePerFunc: true));
-            fileCount = 1;
-        }
-        string? manifestPath = null;
-        if (!singleFile)
-        {
-            string outRoot = Path.GetFullPath(outPath);
-            if (clean && Directory.Exists(outRoot))
+            var combined = new StringBuilder();
+            foreach (var (relUnix, (skelText, fileMap)) in astFiles.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
             {
-                foreach (string staleJson in Directory.EnumerateFiles(outRoot, "*.json", SearchOption.AllDirectories))
-                {
-                    File.Delete(staleJson);
-                }
-                foreach (string subDir in Directory.EnumerateDirectories(outRoot, "*", SearchOption.AllDirectories)
-                             .OrderByDescending(d => d.Length))
-                {
-                    if (!Directory.EnumerateFileSystemEntries(subDir).Any())
-                        Directory.Delete(subDir, recursive: false);
-                }
+                combined.Append(skelText);
+                if (!skelText.EndsWith("\n\n", StringComparison.Ordinal))
+                    combined.AppendLine();
+                globalIdMap[relUnix] = fileMap;
             }
-
-            Directory.CreateDirectory(outRoot);
-            var manifestFiles = new List<object>();
-            foreach (var group in items.GroupBy(i => i.RelFile, StringComparer.OrdinalIgnoreCase)
-                         .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+            File.WriteAllText(fullOut, combined.ToString());
+            string mapPath = Path.Combine(dir ?? ".", Path.GetFileNameWithoutExtension(fullOut) + "_idmap.json");
+            File.WriteAllText(mapPath, JsonSerializer.Serialize(globalIdMap, AgentTranslationDefaults.CompactJsonOpts));
+            return new
             {
-                var groupList = group.ToList();
-                string relKey = group.Key ?? "unknown";
-                string relJson = relKey.Replace('\\', '/').TrimStart('/') + ".json";
-                string relOut = relJson.Replace('/', Path.DirectorySeparatorChar);
-                string targetFile = Path.Combine(outRoot, relOut);
-                string? targetDir = Path.GetDirectoryName(targetFile);
-                if (!string.IsNullOrWhiteSpace(targetDir)) Directory.CreateDirectory(targetDir);
-
-                var glossary = store.GetGlossaryHintsForItems(groupList, maxHints: 40);
-                File.WriteAllText(targetFile, FormatPendingPackV2(
-                    relFile: group.Key,
-                    tierName: tier?.ToString() ?? "All",
-                    items: groupList,
-                    glossary: glossary,
-                    includeRelFilePerFunc: false));
-                manifestFiles.Add(new
-                {
-                    file = relJson,
-                    relFile = group.Key,
-                    itemCount = groupList.Count
-                });
-                fileCount++;
-            }
-
-            manifestPath = Path.Combine(outRoot, "_manifest.json");
-            var manifest = new
-            {
-                schemaVersion = 1,
-                format = "eraloc-pending-manifest",
+                ok = true,
+                dbPath,
+                outPath,
                 tier = tier?.ToString() ?? "All",
-                fileCount,
-                totalItems = items.Count,
-                files = manifestFiles
+                singleFile,
+                clean,
+                fileCount = astFiles.Count,
+                itemCount = globalIdMap.Values.Sum(m => m.Count),
+                idMapPath = mapPath
             };
-            File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, AgentTranslationDefaults.JsonOpts));
         }
+
+        string outRoot = Path.GetFullPath(outPath);
+        if (clean && Directory.Exists(outRoot))
+        {
+            foreach (string staleFile in Directory.EnumerateFiles(outRoot, "*.json", SearchOption.AllDirectories)
+                         .Concat(Directory.EnumerateFiles(outRoot, "*.ast.txt", SearchOption.AllDirectories))
+                         .Concat(Directory.EnumerateFiles(outRoot, "*.ir.txt", SearchOption.AllDirectories)))
+            {
+                File.Delete(staleFile);
+            }
+            foreach (string subDir in Directory.EnumerateDirectories(outRoot, "*", SearchOption.AllDirectories)
+                         .OrderByDescending(d => d.Length))
+            {
+                if (!Directory.EnumerateFileSystemEntries(subDir).Any())
+                    Directory.Delete(subDir, recursive: false);
+            }
+        }
+
+        Directory.CreateDirectory(outRoot);
+        var manifestFiles = new List<object>();
+        int fileCount = 0;
+        foreach (var (relUnix, (skelText, fileMap)) in astFiles.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            string relOutFile = relUnix + ".ast.txt";
+            string targetFile = Path.Combine(outRoot, relOutFile.Replace('/', Path.DirectorySeparatorChar));
+            string? targetDir = Path.GetDirectoryName(targetFile);
+            if (!string.IsNullOrWhiteSpace(targetDir)) Directory.CreateDirectory(targetDir);
+            File.WriteAllText(targetFile, skelText);
+            globalIdMap[relUnix] = fileMap;
+            manifestFiles.Add(new { file = relOutFile, relFile = relUnix, itemCount = fileMap.Count });
+            fileCount++;
+        }
+
+        string idMapPath = Path.Combine(outRoot, "_idmap.json");
+        File.WriteAllText(idMapPath, JsonSerializer.Serialize(globalIdMap, AgentTranslationDefaults.CompactJsonOpts));
+
+        string manifestPath = Path.Combine(outRoot, "_manifest.json");
+        File.WriteAllText(manifestPath, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            format = "eraloc-pending-ast-manifest",
+            tier = tier?.ToString() ?? "All",
+            fileCount,
+            totalItems = globalIdMap.Values.Sum(m => m.Count),
+            files = manifestFiles
+        }, AgentTranslationDefaults.JsonOpts));
 
         return new
         {
@@ -505,7 +523,8 @@ public static class Program
             singleFile,
             clean,
             fileCount,
-            itemCount = items.Count,
+            itemCount = globalIdMap.Values.Sum(m => m.Count),
+            idMapPath,
             manifestPath
         };
     }
@@ -535,8 +554,10 @@ public static class Program
 
         if (!string.IsNullOrWhiteSpace(inPath) && Directory.Exists(inPath))
         {
+            Dictionary<string, Dictionary<string, string>>? idMapByRel = LoadDirectoryIdMap(inPath);
             var jsonFiles = Directory.EnumerateFiles(inPath, "*.json", SearchOption.AllDirectories)
-                .Where(p => !string.Equals(Path.GetFileName(p), "_manifest.json", StringComparison.OrdinalIgnoreCase))
+                .Where(p => !string.Equals(Path.GetFileName(p), "_manifest.json", StringComparison.OrdinalIgnoreCase)
+                         && !string.Equals(Path.GetFileName(p), "_idmap.json", StringComparison.OrdinalIgnoreCase))
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
                 .ToList();
             if (jsonFiles.Count == 0)
@@ -563,7 +584,8 @@ public static class Program
                 string content = File.ReadAllText(f);
                 if (string.IsNullOrWhiteSpace(content)) continue;
                 filesProcessed++;
-                ParseImportItems(content, items, ref skippedEmptyCount);
+                Dictionary<string, string>? fileIdMap = ResolveFileIdMap(inPath, f, idMapByRel);
+                ParseImportItems(content, items, ref skippedEmptyCount, fileIdMap);
             }
         }
         else
@@ -611,145 +633,64 @@ public static class Program
         });
     }
 
-    private static string FormatPendingPackV2(
-        string? relFile,
-        string tierName,
-        IReadOnlyList<AgentWorkItem> items,
-        IReadOnlyList<GlossaryHint> glossary,
-        bool includeRelFilePerFunc)
+    private static Dictionary<string, Dictionary<string, string>>? LoadDirectoryIdMap(string inDir)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine("{");
-        sb.AppendLine("  \"schemaVersion\": 2,");
-        sb.AppendLine("  \"format\": \"eraloc-pending-pack\",");
-        if (!string.IsNullOrEmpty(relFile))
-            sb.AppendLine($"  \"relFile\": {JsonSerializer.Serialize(relFile, AgentTranslationDefaults.CompactJsonOpts)},");
-        sb.AppendLine($"  \"tier\": {JsonSerializer.Serialize(tierName, AgentTranslationDefaults.CompactJsonOpts)},");
-        sb.AppendLine($"  \"itemCount\": {items.Count},");
-
-        if (glossary.Count > 0)
+        string idMapPath = Path.Combine(inDir, "_idmap.json");
+        if (!File.Exists(idMapPath)) return null;
+        try
         {
-            var gItems = glossary.Select(g => JsonSerializer.Serialize(
-                new { table = g.Table, original = g.Original, translation = g.Translation },
-                AgentTranslationDefaults.CompactJsonOpts));
-            sb.AppendLine($"  \"glossary\": [{string.Join(", ", gItems)}],");
+            var raw = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string>>>(
+                File.ReadAllText(idMapPath),
+                AgentTranslationDefaults.JsonOpts);
+            return raw is null ? null : new Dictionary<string, Dictionary<string, string>>(raw, StringComparer.OrdinalIgnoreCase);
         }
-
-        sb.AppendLine("  \"functions\": [");
-        var groups = includeRelFilePerFunc
-            ? items.GroupBy(i => (RelFile: i.RelFile ?? string.Empty, Func: i.FuncName ?? string.Empty)).ToList()
-            : items.GroupBy(i => (RelFile: string.Empty, Func: i.FuncName ?? string.Empty)).ToList();
-
-        for (int fi = 0; fi < groups.Count; fi++)
+        catch
         {
-            var g = groups[fi];
-            var gList = g.ToList();
-            sb.AppendLine("    {");
-            if (includeRelFilePerFunc && !string.IsNullOrEmpty(g.Key.RelFile))
-                sb.AppendLine($"      \"relFile\": {JsonSerializer.Serialize(g.Key.RelFile, AgentTranslationDefaults.CompactJsonOpts)},");
-            sb.AppendLine($"      \"func\": {JsonSerializer.Serialize(g.Key.Func, AgentTranslationDefaults.CompactJsonOpts)},");
-            sb.AppendLine("      \"items\": [");
-            for (int ii = 0; ii < gList.Count; ii++)
-            {
-                var it = gList[ii];
-                var obj = new Dictionary<string, object?>(6)
-                {
-                    ["hash"] = it.Hash
-                };
-                if (!string.IsNullOrEmpty(it.CommandKind) && !string.Equals(it.CommandKind, "CSV", StringComparison.OrdinalIgnoreCase))
-                    obj["command"] = it.CommandKind;
-                if (it.BranchPath is { Count: > 0 })
-                    obj["branch"] = it.BranchPath;
-                if (!string.IsNullOrEmpty(it.CsvField))
-                    obj["csvField"] = it.CsvField;
-                obj["original"] = it.Original;
-                obj["translation"] = "";
-
-                string comma = ii + 1 < gList.Count ? "," : "";
-                sb.AppendLine($"        {JsonSerializer.Serialize(obj, AgentTranslationDefaults.CompactJsonOpts)}{comma}");
-            }
-            sb.AppendLine("      ]");
-            string fComma = fi + 1 < groups.Count ? "," : "";
-            sb.AppendLine($"    }}{fComma}");
+            return null;
         }
-        sb.AppendLine("  ]");
-        sb.AppendLine("}");
-        return sb.ToString();
     }
 
-    private static void ParseImportItems(string rawJson, List<AgentCommitItem> items, ref int skippedEmptyCount)
+    private static Dictionary<string, string>? ResolveFileIdMap(
+        string rootDir,
+        string jsonFilePath,
+        Dictionary<string, Dictionary<string, string>>? idMapByRel)
+    {
+        if (idMapByRel is null || idMapByRel.Count == 0) return null;
+        string rel = Path.GetRelativePath(rootDir, jsonFilePath).Replace('\\', '/');
+        foreach (string suffix in new[] { ".ast.json", ".trans.json", ".json" })
+        {
+            if (rel.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                string key = rel[..^suffix.Length];
+                if (idMapByRel.TryGetValue(key, out var map))
+                    return map;
+            }
+        }
+        return null;
+    }
+
+    private static void ParseImportItems(string rawJson, List<AgentCommitItem> items, ref int skippedEmptyCount, IReadOnlyDictionary<string, string>? idMap = null)
     {
         using var doc = JsonDocument.Parse(rawJson);
         var root = doc.RootElement;
 
-        if (root.ValueKind == JsonValueKind.Object)
-        {
-            if (root.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
-            {
-                AddArrayItems(arr, items, ref skippedEmptyCount);
-            }
-            else if (root.TryGetProperty("functions", out var funcsArr) && funcsArr.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var fnObj in funcsArr.EnumerateArray())
-                {
-                    if (fnObj.ValueKind == JsonValueKind.Object &&
-                        fnObj.TryGetProperty("items", out var fnItems) &&
-                        fnItems.ValueKind == JsonValueKind.Array)
-                    {
-                        AddArrayItems(fnItems, items, ref skippedEmptyCount);
-                    }
-                }
-            }
-            else
-            {
-                foreach (var prop in root.EnumerateObject())
-                {
-                    if (prop.Value.ValueKind == JsonValueKind.String)
-                    {
-                        string val = prop.Value.GetString() ?? string.Empty;
-                        if (string.IsNullOrEmpty(val))
-                        {
-                            skippedEmptyCount++;
-                            continue;
-                        }
-                        items.Add(new AgentCommitItem(prop.Name, val, TextStage.Translated));
-                    }
-                }
-            }
-        }
-        else if (root.ValueKind == JsonValueKind.Array)
-        {
-            AddArrayItems(root, items, ref skippedEmptyCount);
-        }
-    }
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new FormatException("Import JSON must be a flat object mapping short ID (or text_hash) to translated string.");
 
-    private static void AddArrayItems(JsonElement arr, List<AgentCommitItem> items, ref int skippedEmptyCount)
-    {
-        foreach (var el in arr.EnumerateArray())
+        foreach (var prop in root.EnumerateObject())
         {
-            if (el.ValueKind != JsonValueKind.Object)
+            if (prop.Value.ValueKind != JsonValueKind.String)
                 continue;
-            string? hash = null;
-            if (el.TryGetProperty("hash", out var hProp) || el.TryGetProperty("textHash", out hProp) || el.TryGetProperty("text_hash", out hProp))
-                hash = hProp.GetString();
-            if (string.IsNullOrWhiteSpace(hash))
-                continue;
-
-            string tr = string.Empty;
-            if (el.TryGetProperty("translation", out var tProp) || el.TryGetProperty("zh", out tProp))
-                tr = tProp.GetString() ?? string.Empty;
-
-            if (string.IsNullOrEmpty(tr))
+            string val = prop.Value.GetString() ?? string.Empty;
+            if (string.IsNullOrEmpty(val))
             {
                 skippedEmptyCount++;
                 continue;
             }
-
-            var stage = TextStage.Translated;
-            if (el.TryGetProperty("stage", out var sProp) && sProp.ValueKind == JsonValueKind.Number && sProp.TryGetInt32(out int stInt))
-                stage = (TextStage)stInt;
-
-            items.Add(new AgentCommitItem(hash, tr, stage));
+            string resolvedHash = (idMap != null && idMap.TryGetValue(prop.Name, out string? mapped))
+                ? mapped
+                : prop.Name;
+            items.Add(new AgentCommitItem(resolvedHash, val, TextStage.Translated));
         }
     }
 
@@ -1022,8 +963,8 @@ public static class Program
                         [--max-chars 4000] [--max-entries 80] [--max-chunks 0]
                         [--concurrency 1] [--no-csv-first] [--dry-run]
               export    --db <path> --out <file>     Export non-destructive runtime overlay.json
-              export-pending --db <path> --out <dir|file> [--tier L1_...|all] [--file-prefix P] [--csv-only|--erb-only] [--single-file] [--clean]  Export pending entries (schemaVersion 2 grouped by func) + _manifest.json
-              import    --db <path> --in <file|dir> [--no-strict] [--no-glossary]  Bulk import translated JSON file/dir (v1/v2, skips _manifest.json & empty) with lint validation
+              export-pending --db <path> --out <dir|file> [--game <dir>] [--tier L1_...|all] [--file-prefix P] [--csv-only|--erb-only] [--single-file] [--clean]  Export pending AST skeletons (*.ast.txt) + _idmap.json + _manifest.json
+              import    --db <path> --in <file|dir> [--no-strict] [--no-glossary]  Bulk import flat {"ID":"zh"} JSON file/dir (auto-maps via _idmap.json) with lint validation
               lint      --db <path> [--game <dir>] [--limit 200] [--no-format] [--no-glossary]  Validate translations in DB (lease-free)
               apply     --game <dir> --db <path> --out <dir> [--no-progress]  Write translations back with zero-.als numeric linkage
               test      --game <dir> [--profile fast|standard|full] [--baseline <origDir>] [--db <path>]

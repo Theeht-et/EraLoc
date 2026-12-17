@@ -403,6 +403,14 @@ internal static class AstDataflowAnalyzer
                u.Contains("DIALOG") || u.Contains("NAME");
     }
 
+    private static bool IsPureVariableReference(string text)
+    {
+        return System.Text.RegularExpressions.Regex.IsMatch(
+            text.Trim(),
+            @"^(CSTR|STR|LOCALS|RESULTS|TSTR|SAVESTR|GLOBALS):[A-Za-z0-9_:()]+[^\s""']*$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+
     private static List<AstSpanItem> ExtractAssignLiteralSpans(AExpression rhs, string rawLine, string commandKind)
     {
         int eqIdx = rawLine.IndexOf('=');
@@ -412,7 +420,8 @@ internal static class AstDataflowAnalyzer
             return quoted;
 
         // Unquoted ERB string assignment: e.g. `MSG = ローカルメッセージ`
-        if (rhs is SingleStrTerm s && !string.IsNullOrWhiteSpace(s.Str) && eqIdx >= 0)
+        // Skip pure variable/array references such as `CSTR:(ARG:0):本名読み`.
+        if (rhs is SingleStrTerm s && !string.IsNullOrWhiteSpace(s.Str) && eqIdx >= 0 && !IsPureVariableReference(s.Str))
         {
             int start = eqIdx + 1;
             while (start < rawLine.Length && char.IsWhiteSpace(rawLine[start]))

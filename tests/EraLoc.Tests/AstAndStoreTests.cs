@@ -1330,70 +1330,66 @@ public sealed class AstAndStoreTests
                 store.SaveExtraction(bundle);
             }
 
-            // 1. Export pending L1 items grouped by file
-            int expExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--tier", "L1_CoreSkeleton"]);
+            // 1. Export pending L1 items as launcher-AST skeletons + _idmap.json + _manifest.json
+            int expExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--game", root, "--tier", "L1_CoreSkeleton"]);
             Assert.Equal(0, expExit);
 
-            string csvPackPath = Path.Combine(pendingDir, "CSV", "Abl.csv.json");
-            string erbPackPath = Path.Combine(pendingDir, "ERB", "SYSTEM", "MAIN.ERB.json");
+            string csvAstPath = Path.Combine(pendingDir, "CSV", "Abl.csv.ast.txt");
+            string erbAstPath = Path.Combine(pendingDir, "ERB", "SYSTEM", "MAIN.ERB.ast.txt");
+            string idMapPath = Path.Combine(pendingDir, "_idmap.json");
             string manifestPath = Path.Combine(pendingDir, "_manifest.json");
-            Assert.True(File.Exists(csvPackPath));
-            Assert.True(File.Exists(erbPackPath));
+            Assert.True(File.Exists(csvAstPath));
+            Assert.True(File.Exists(erbAstPath));
+            Assert.True(File.Exists(idMapPath));
             Assert.True(File.Exists(manifestPath));
 
             var manifest1 = JsonNode.Parse(File.ReadAllText(manifestPath))!;
-            Assert.Equal("eraloc-pending-manifest", manifest1["format"]!.GetValue<string>());
+            Assert.Equal("eraloc-pending-ast-manifest", manifest1["format"]!.GetValue<string>());
             Assert.Equal(2, manifest1["fileCount"]!.GetValue<int>());
             Assert.Equal(3, manifest1["totalItems"]!.GetValue<int>());
 
-            // 2. Verify v2 grouped-by-func format & omitted null/empty fields; fill CSV pack + 1 of 2 ERB items
-            var csvJson = JsonNode.Parse(File.ReadAllText(csvPackPath))!;
-            Assert.Equal(2, csvJson["schemaVersion"]!.GetValue<int>());
-            var csvFirstItem = csvJson["functions"]![0]!["items"]![0]!.AsObject();
-            Assert.False(csvFirstItem.ContainsKey("command"));
-            Assert.False(csvFirstItem.ContainsKey("branch"));
-            csvFirstItem["translation"] = "体力值";
-            File.WriteAllText(csvPackPath, csvJson.ToJsonString());
+            var idMap1 = JsonNode.Parse(File.ReadAllText(idMapPath))!.AsObject();
+            var csvMap = idMap1["CSV/Abl.csv"]!.AsObject();
+            var erbMap = idMap1["ERB/SYSTEM/MAIN.ERB"]!.AsObject();
+            Assert.Single(csvMap);
+            Assert.Equal(2, erbMap.Count);
 
-            var erbJson = JsonNode.Parse(File.ReadAllText(erbPackPath))!;
-            Assert.Equal(2, erbJson["schemaVersion"]!.GetValue<int>());
-            var erbFnItems = erbJson["functions"]![0]!["items"]!.AsArray();
-            Assert.False(erbFnItems[0]!.AsObject().ContainsKey("csvField"));
-            Assert.False(erbFnItems[0]!.AsObject().ContainsKey("branch"));
-            erbFnItems[0]!["translation"] = "第一条消息";
-            // items[1] left as "" to verify skippedEmptyCount behavior
-            File.WriteAllText(erbPackPath, erbJson.ToJsonString());
+            // 2. Import flat {"ID":"zh"} JSONs (leaving 1 ERB item as "" to verify skippedEmptyCount)
+            string csvId = csvMap.First().Key;
+            var erbIds = erbMap.Select(kv => kv.Key).ToList();
+            string csvTransPath = Path.Combine(pendingDir, "CSV", "Abl.csv.json");
+            string erbTransPath = Path.Combine(pendingDir, "ERB", "SYSTEM", "MAIN.ERB.json");
+            File.WriteAllText(csvTransPath, new JsonObject { [csvId] = "体力值" }.ToJsonString());
+            File.WriteAllText(erbTransPath, new JsonObject { [erbIds[0]] = "第一条消息", [erbIds[1]] = "" }.ToJsonString());
 
             int impExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
             Assert.Equal(0, impExit);
 
-            // 2b. Re-export with --clean: completed CSV pack should be removed, ERB pack should shrink to 1 item
-            int cleanExpExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--tier", "L1_CoreSkeleton", "--clean"]);
+            // 2b. Re-export with --clean: completed CSV skeleton should be removed, ERB skeleton shrinks to 1 item
+            int cleanExpExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--game", root, "--tier", "L1_CoreSkeleton", "--clean"]);
             Assert.Equal(0, cleanExpExit);
-            Assert.False(File.Exists(csvPackPath));
-            Assert.True(File.Exists(erbPackPath));
+            Assert.False(File.Exists(csvAstPath));
+            Assert.True(File.Exists(erbAstPath));
             var manifest2 = JsonNode.Parse(File.ReadAllText(manifestPath))!;
             Assert.Equal(1, manifest2["fileCount"]!.GetValue<int>());
             Assert.Equal(1, manifest2["totalItems"]!.GetValue<int>());
-            erbJson = JsonNode.Parse(File.ReadAllText(erbPackPath))!;
-            Assert.Single(erbJson["functions"]![0]!["items"]!.AsArray());
+            var idMap2 = JsonNode.Parse(File.ReadAllText(idMapPath))!.AsObject();
+            string remId = idMap2["ERB/SYSTEM/MAIN.ERB"]!.AsObject().First().Key;
 
             // 3. Corrupt placeholder in remaining item and verify strict import rejects it
-            erbJson["functions"]![0]!["items"]![0]!["translation"] = "缺少占位符";
-            File.WriteAllText(erbPackPath, erbJson.ToJsonString());
+            File.WriteAllText(erbTransPath, new JsonObject { [remId] = "缺少占位符" }.ToJsonString());
             int badImpExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
             Assert.Equal(2, badImpExit);
 
             // 4. Fix placeholder and re-import directory cleanly
-            erbJson["functions"]![0]!["items"]![0]!["translation"] = "%CALLNAME:MASTER%的体力";
-            File.WriteAllText(erbPackPath, erbJson.ToJsonString());
+            File.WriteAllText(erbTransPath, new JsonObject { [remId] = "%CALLNAME:MASTER%的体力" }.ToJsonString());
             int okImpExit = Program.Main(["import", "--db", dbPath, "--in", pendingDir]);
             Assert.Equal(0, okImpExit);
 
-            // 5. Re-export with --clean when 100% complete: no pack files left, manifest reports 0, import is a no-op
-            int finalExpExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--tier", "L1_CoreSkeleton", "--clean"]);
+            // 5. Re-export with --clean when 100% complete: no skeleton files left, manifest reports 0, import is a no-op
+            int finalExpExit = Program.Main(["export-pending", "--db", dbPath, "--out", pendingDir, "--game", root, "--tier", "L1_CoreSkeleton", "--clean"]);
             Assert.Equal(0, finalExpExit);
-            Assert.False(File.Exists(erbPackPath));
+            Assert.False(File.Exists(erbAstPath));
             var manifest3 = JsonNode.Parse(File.ReadAllText(manifestPath))!;
             Assert.Equal(0, manifest3["fileCount"]!.GetValue<int>());
             Assert.Equal(0, manifest3["totalItems"]!.GetValue<int>());

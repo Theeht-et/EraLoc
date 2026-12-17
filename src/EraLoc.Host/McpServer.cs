@@ -284,8 +284,9 @@ public sealed partial class McpServer
             : args["erbOnly"]?.GetValue<bool>() == true ? false : null;
         bool singleFile = args["singleFile"]?.GetValue<bool>() ?? false;
         bool clean = args["clean"]?.GetValue<bool>() ?? false;
+        string? gameDir = args["gameDir"]?.GetValue<string>();
 
-        return Program.ExportPendingCore(dbPath, outPath, tier, filePrefix, csvOnly, singleFile, clean);
+        return Program.ExportPendingCore(dbPath, outPath, tier, filePrefix, csvOnly, singleFile, clean, gameDir);
     }
 
     private object CallImport(JsonObject args)
